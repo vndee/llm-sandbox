@@ -768,6 +768,28 @@ pod_manifest = {
    # Use dedicated namespaces
    kube_namespace="llm-sandbox-prod"
    ```
+4. **Hardened Runtime for Untrusted Code**
+Ordinary pods share the node's kernel. For deliberately adversarial code, run the sandbox pod under a sandboxed runtime by setting `runtimeClassName` in a custom pod manifest. LLM Sandbox passes the manifest to Kubernetes unchanged, so this needs no library changes, only a cluster where the runtime and its RuntimeClass are installed. Options include [gVisor](https://gvisor.dev/docs/) (a userspace kernel), [Kata Containers](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/how-to-use-k8s-with-containerd-and-kata.md) (a lightweight VM per pod) and [Edera](https://docs.edera.dev/) (a VM per pod on a type-1 hypervisor).
+
+```python
+   pod_manifest = {
+       "apiVersion": "v1",
+       "kind": "Pod",
+       "metadata": {"name": "sandbox-pod", "namespace": "llm-sandbox-prod"},
+       "spec": {
+           # Must match a RuntimeClass on your cluster,
+           # e.g. "gvisor", "kata" or "edera"
+           "runtimeClassName": "gvisor",
+           "containers": [{
+               "name": "sandbox",
+               "image": "python:3.11-slim",
+               "tty": True,
+           }],
+       },
+   }
+   ```
+
+   If no RuntimeClass by that name exists, Kubernetes rejects the pod when it is created. Check what your cluster offers with `kubectl get runtimeclass`.
 
 ## Podman Backend
 
