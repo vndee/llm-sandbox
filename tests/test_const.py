@@ -83,7 +83,7 @@ class TestSandboxBackend:
     def test_backend_iteration(self) -> None:
         """Test iterating over backends."""
         backends = list(SandboxBackend)
-        assert len(backends) == 8
+        assert len(backends) == 9
         assert SandboxBackend.DOCKER in backends
         assert SandboxBackend.KUBERNETES in backends
         assert SandboxBackend.PODMAN in backends
@@ -92,6 +92,7 @@ class TestSandboxBackend:
         assert SandboxBackend.NSJAIL in backends
         assert SandboxBackend.WINDOWS_MXC in backends
         assert SandboxBackend.WSL2_BUBBLEWRAP in backends
+        assert SandboxBackend.AMBER in backends
 
     def test_backend_case_insensitive(self) -> None:
         """Test case-insensitive backend lookup."""

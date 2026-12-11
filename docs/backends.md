@@ -16,6 +16,7 @@ Supported backends:
 | **NsJail** | Local Linux code execution | `nsjail`, user namespaces, Kafel and new mount API support | No | No / no |
 | **Windows MXC** | Native Windows Python and JavaScript | Compatible Windows PSEC APIs and the native MXC helper | No | No / no |
 | **WSL2 Bubblewrap** | Linux tools from Windows applications | Explicit WSL2 distribution, matching guest package, Bubblewrap and libseccomp | No | No / no |
+| **Amber** | Hosted microVM for each session | Amber API key and Python SDK | No | No / no |
 
 Capabilities describe adapter features, not proof that a host can run the backend or that a particular session enables every protection. Docker remains the default; choose local backends explicitly.
 
@@ -902,6 +903,66 @@ unit = container.generate_systemd(
 1. **Development**: Docker or Podman for fast iteration and easy debugging
 2. **Production**: Kubernetes for scalability and enterprise features
 3. **Security-Critical**: Podman for rootless containers and SELinux integration
+
+## Amber Backend
+
+### Overview
+
+`backend="amber"` runs each session in its own [Amber](https://sandbox.agent.cloud) Firecracker microVM. Amber is a hosted service: the sandbox has its own Linux kernel and runs on Amber's servers, not on your machine. The backend uses the [`amber-sandbox`](https://pypi.org/project/amber-sandbox/) Python SDK and needs an Amber API key.
+
+### Installation
+
+```bash
+pip install 'llm-sandbox[amber]'
+export AMBER_API_KEY="your-key"  # Create a key at https://sandbox.agent.cloud/console
+```
+
+If `api_key` is not given, the SDK reads `AMBER_API_KEY` and its other credential sources.
+
+### Basic Usage
+
+```python
+from llm_sandbox import SandboxSession
+
+with SandboxSession(backend="amber", lang="python") as session:
+    result = session.run("import numpy as np; print(np.arange(4).sum())", libraries=["numpy"])
+    print(result.stdout)  # 6
+```
+
+`open()` creates the sandbox, and `close()` deletes it. If `open()` fails after the sandbox exists, the session deletes the sandbox before it raises the error.
+
+### Options
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `size` | `"mu"` | Sandbox size: `"mu"`, `"s"`, `"m"` or `"l"` |
+| `network` | `"trusted"` | `"trusted"` allows only Amber's curated hosts, which include PyPI and npm. `"none"` blocks all outbound traffic. `"public"` allows the whole internet. |
+| `allow_hosts` | `None` | Extra hosts for `network="trusted"` |
+| `labels` | `None` | Labels that find the sandbox later |
+| `ttl_seconds` | `3600` | Lease length in seconds, so that a crashed program does not leave the sandbox running. `None` keeps the sandbox until it is deleted. |
+| `api_key` or `client` | SDK credential lookup | An API key, or an `AmberClient` that you manage. The session closes only a client that it created. |
+| `workdir` | `/home/agent/sandbox` | Working directory. The sandbox user must be able to create it. |
+| `container_id` | `None` | ID of an existing sandbox. The session attaches to it and does not delete it. |
+
+### Behavior
+
+- Commands run as the non-root user `agent`. This user cannot create `/sandbox`, so the default workdir is `/home/agent/sandbox`. If the workdir cannot be created, `open()` raises `ContainerError`.
+- `ArtifactSandboxSession` passes `workdir="/sandbox"` by default. For Amber, pass `workdir="/home/agent/sandbox"`.
+- In December 2026, the default template had Debian 12, Python 3.11, Node.js 22 and g++. Java, Go, Ruby and R were not installed. The template has `python3` but no `python`, so the session puts a `python` link to `python3` first on its `PATH`.
+- `execute_command()` runs the command through `sh -c` in the sandbox, as on Kubernetes. File uploads are checked by size and SHA-256. Downloads go through `tar` in the sandbox and the shared safe archive extraction.
+- With `network="none"`, Python setup creates the virtual environment but does not upgrade pip. `install()` and `run(..., libraries=...)` raise `ValueError`.
+- If a `run()` exceeds its timeout, the session closes. A sandbox that the session created is deleted, and that stops the command.
+- An attached sandbox keeps the base session rules: for Python, `run()` expects the virtual environment at `<workdir>/.sandbox-venv`. `execute_command()` and file copies work in any sandbox. The session creates `<workdir>/.sandbox-bin` in an attached sandbox too.
+- Container options (`image`, `dockerfile`, `commit_container`, `keep_template` and `runtime_configs`) raise `ValueError`. Pooling and interactive sessions are not supported.
+
+```python
+from llm_sandbox import ArtifactSandboxSession
+
+with ArtifactSandboxSession(backend="amber", lang="python", workdir="/home/agent/sandbox") as session:
+    code = "import matplotlib.pyplot as plt\nplt.plot([1, 2, 3])\nplt.show()"
+    result = session.run(code, libraries=["matplotlib"])
+    print(len(result.plots))  # 1
+```
 
 ## Multi-Backend Support
 
