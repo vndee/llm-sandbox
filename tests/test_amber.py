@@ -1,5 +1,6 @@
 """Tests for the Amber backend with a mocked Amber SDK client."""
 
+import contextlib
 import io
 import logging
 import tarfile
@@ -307,6 +308,78 @@ class TestLifecycle:
         session.close()
         client.close.assert_called_once_with()
 
+    @pytest.mark.parametrize("container_id", [None, "box_existing1"])
+    def test_close_during_create_or_attach_leaves_the_session_closed(self, container_id: str | None) -> None:
+        """A close() that runs while open() waits for the SDK wins: the late sandbox is deleted or detached."""
+        sandbox = _make_sandbox()
+        client = _make_client(sandbox)
+        session = SandboxAmberSession(client=client, container_id=container_id, skip_environment_setup=True)
+
+        def close_meanwhile(*_args: Any, **_kwargs: Any) -> MagicMock:
+            closer = threading.Thread(target=session.close)
+            closer.start()
+            closer.join(5)
+            return sandbox
+
+        client.create.side_effect = close_meanwhile
+        client.get.side_effect = close_meanwhile
+        with pytest.raises(NotOpenSessionError):
+            session.open()
+        assert not session.is_open
+        assert session.container is None
+        if container_id is None:
+            sandbox.delete.assert_called_once_with()
+        else:
+            sandbox.delete.assert_not_called()
+            sandbox.close.assert_called_once_with()
+
+    def test_session_timer_closes_its_own_sandbox(self) -> None:
+        """When the session timer fires, the session closes and its sandbox is deleted."""
+        session, sandbox = _open_session(session_timeout=60)
+        timer = session._session_timer
+        assert timer is not None
+        timer.cancel()
+        timer.function()
+        assert not session.is_open
+        sandbox.delete.assert_called_once_with()
+
+    def test_old_session_timer_does_not_close_a_reopened_session(self) -> None:
+        """A timer callback that runs late belongs to the sandbox it started with, not to a later one."""
+        old, new = _make_sandbox(), _make_sandbox()
+        client = MagicMock()
+        client.create.side_effect = [old, new]
+        session = SandboxAmberSession(client=client, skip_environment_setup=True, session_timeout=60)
+        session.open()
+        timer = session._session_timer
+        assert timer is not None
+        session.close()
+        session.open()
+        timer.function()
+        assert session.is_open
+        assert session.container is new
+        new.delete.assert_not_called()
+        session.close()
+
+    def test_timer_during_the_last_setup_command_fails_open(self) -> None:
+        """A session timeout during the last setup command makes open() fail, not return a closed session."""
+
+        def handler(cmd: Any, **_kwargs: Any) -> ExecResult | None:
+            if isinstance(cmd, str) and cmd.startswith("mkdir -p") and cmd.endswith(".sandbox-pip-cache"):
+                timer = session._session_timer
+                assert timer is not None
+                fire = threading.Thread(target=timer.function)
+                fire.start()
+                fire.join(5)
+            return None
+
+        sandbox = _make_sandbox(handler)
+        sandbox.info.network = "none"
+        session = SandboxAmberSession(client=_make_client(sandbox), network="none", session_timeout=60)
+        with pytest.raises(NotOpenSessionError):
+            session.open()
+        sandbox.delete.assert_called_once_with()
+        assert not session.is_open
+
     @patch("llm_sandbox.amber.AmberClient")
     def test_reopen_waits_for_the_timeout_deletion(self, client_class: MagicMock) -> None:
         """open() after a timeout lets the old deletion finish first, so it cannot close the client in use."""
@@ -608,8 +681,8 @@ class TestExecution:
 
     def test_timed_out_copy_from_runtime_keeps_its_sandbox(self, tmp_path: Path) -> None:
         """A copy that resumes after the session reopened reads only from the sandbox it started on."""
+        entered = threading.Event()
         resume = threading.Event()
-        finished = threading.Event()
         old, new = _make_sandbox(), _make_sandbox()
         client = MagicMock()
         client.create.side_effect = [old, new]
@@ -618,26 +691,100 @@ class TestExecution:
         resolve = session._runtime_path
 
         def slow_resolve(path: str) -> str:
+            entered.set()
             resume.wait(5)
             return resolve(path)
 
         def stale_copy() -> None:
-            try:
+            with contextlib.suppress(FileNotFoundError):
                 session.copy_from_runtime("out.txt", str(tmp_path / "out.txt"))
-            except FileNotFoundError:
-                pass
-            finally:
-                finished.set()
 
         session._runtime_path = slow_resolve  # type: ignore[method-assign]
-        with pytest.raises(SandboxTimeoutError):
-            session._execute_with_timeout(stale_copy, timeout=0.2)
+        worker = threading.Thread(target=session._execute_with_timeout, args=(stale_copy,))
+        worker.start()
+        assert entered.wait(5)
+        session._handle_timeout()
         session.open()
         resume.set()
-        assert finished.wait(5)
+        worker.join(5)
+        assert not worker.is_alive()
         assert any(call.args[0][0] == "tar" for call in old.exec.call_args_list)
         assert all(call.args[0][0] != "tar" for call in new.exec.call_args_list)
         session.close()
+
+    def test_second_timeout_handler_keeps_a_reopened_session(self) -> None:
+        """run() calls _handle_timeout() after the timeout. It closes the timed-out sandbox, not a reopened one."""
+        release = threading.Event()
+        old, new = _make_sandbox(), _make_sandbox()
+        client = MagicMock()
+        client.create.side_effect = [old, new]
+        session = SandboxAmberSession(client=client, skip_environment_setup=True)
+        session.open()
+        with pytest.raises(SandboxTimeoutError):
+            session._execute_with_timeout(lambda: release.wait(5), timeout=0.1)
+        session.open()
+        session._handle_timeout()
+        release.set()
+        assert session.is_open
+        assert session.container is new
+        new.delete.assert_not_called()
+        old.delete.assert_called_once_with()
+        session.close()
+
+    def test_run_from_a_timed_out_run_is_refused(self) -> None:
+        """A run started from a thread of a timed-out run, such as its output callback, does not reach a new sandbox."""
+        entered = threading.Event()
+        resume = threading.Event()
+        refused: list[NotOpenSessionError] = []
+        old, new = _make_sandbox(), _make_sandbox()
+        client = MagicMock()
+        client.create.side_effect = [old, new]
+        session = SandboxAmberSession(client=client, skip_environment_setup=True)
+        session.open()
+
+        def callback() -> None:
+            entered.set()
+            resume.wait(5)
+            try:
+                session.run("print('nested')")
+            except NotOpenSessionError as error:
+                refused.append(error)
+
+        worker = threading.Thread(target=session._execute_with_timeout, args=(callback,))
+        worker.start()
+        assert entered.wait(5)
+        session._handle_timeout()
+        session.open()
+        resume.set()
+        worker.join(5)
+        assert len(refused) == 1
+        new.upload_file.assert_not_called()
+        session.close()
+
+    @patch("llm_sandbox.amber.threading.Thread")
+    def test_cleanup_thread_is_published_after_it_starts(self, thread_class: MagicMock) -> None:
+        """open() and close() never see a cleanup thread that has not started, which join() would refuse."""
+        session, sandbox = _open_session()
+        published: list[object] = []
+        thread = thread_class.return_value
+        thread.start.side_effect = lambda: published.append(session._cleanup_thread)
+        session._handle_timeout()
+        assert published == [None]
+        assert session._cleanup_thread is thread
+        session.close()
+        thread.join.assert_called_once_with()
+        sandbox.delete.assert_called_once_with()
+
+    def test_dropped_output_is_reported_before_a_cut_character(self) -> None:
+        """With strict decoding, a character cut off by dropped output does not hide the dropped-output error."""
+
+        def handler(_cmd: Any, **kwargs: Any) -> ExecResult:
+            kwargs["on_stdout"](b"caf\xc3")
+            return ExecResult(exit_code=0, stdout=b"caf\xc3", dropped_bytes=5)
+
+        session, _ = _open_session(handler, encoding_errors="strict")
+        with pytest.raises(ContainerError, match="dropped 5 bytes"):
+            session.execute_command("cat", on_stdout=lambda _text: None)
 
 
 class TestFiles:
@@ -760,6 +907,57 @@ class TestFiles:
         bits, stat = session.get_archive("/tmp/sandbox_plots/plot.png")
         assert bits == archive
         assert stat == {"size": len(archive)}
+
+    def test_truncated_plot_is_skipped(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A plot archive that the sandbox did not keep in full is skipped, so the run still returns its output."""
+        session, _ = _open_session(
+            lambda cmd, **_k: ExecResult(exit_code=0, stdout=b"part", dropped_bytes=10) if cmd[0] == "tar" else None
+        )
+        path = "/tmp/sandbox_plots/plot.png"
+        with caplog.at_level(logging.WARNING):
+            assert session.get_archive(path) == (b"", {})
+            assert session.language_handler._extract_single_plot(session, path) is None
+        assert "dropped 10 bytes" in caplog.text
+        assert "Error extracting" not in caplog.text
+
+    def test_copy_to_runtime_makes_the_parent_in_its_own_sandbox(self, tmp_path: Path) -> None:
+        """A copy that pauses while the session reopens creates no directory in the new sandbox and uploads nothing."""
+        source = tmp_path / "data.txt"
+        source.write_text("x")
+        entered = threading.Event()
+        resume = threading.Event()
+        refused: list[NotOpenSessionError] = []
+        old, new = _make_sandbox(), _make_sandbox()
+        client = MagicMock()
+        client.create.side_effect = [old, new]
+        session = SandboxAmberSession(client=client, skip_environment_setup=True)
+        session.open()
+        resolve = session._runtime_path
+
+        def slow_resolve(path: str) -> str:
+            entered.set()
+            resume.wait(5)
+            return resolve(path)
+
+        def copy() -> None:
+            try:
+                session.copy_to_runtime(str(source), "in/data.txt")
+            except NotOpenSessionError as error:
+                refused.append(error)
+
+        session._runtime_path = slow_resolve  # type: ignore[method-assign]
+        worker = threading.Thread(target=copy)
+        worker.start()
+        assert entered.wait(5)
+        session.close()
+        session.open()
+        resume.set()
+        worker.join(5)
+        assert len(refused) == 1
+        assert all(call.args[0][0] != "mkdir" for call in new.exec.call_args_list)
+        old.upload_file.assert_not_called()
+        new.upload_file.assert_not_called()
+        session.close()
 
     def test_get_archive_requires_open_session(self) -> None:
         """get_archive fails on a closed session."""

@@ -929,7 +929,7 @@ with SandboxSession(backend="amber", lang="python") as session:
     print(result.stdout)  # 6
 ```
 
-`open()` creates the sandbox, and `close()` deletes it. If `open()` fails after the sandbox exists, the session deletes the sandbox before it raises the error.
+`open()` creates the sandbox, and `close()` deletes it. If `open()` fails after it creates the sandbox, it tries to delete the sandbox before it raises the error. If that deletion fails, call `close()` or `open()` on the same session to try again. A session that attached by `container_id` detaches instead of deleting.
 
 ### Options
 
@@ -950,7 +950,7 @@ with SandboxSession(backend="amber", lang="python") as session:
 - `ArtifactSandboxSession` passes `workdir="/sandbox"` by default. For Amber, pass `workdir="/home/agent/sandbox"`.
 - In December 2026, the default template had Debian 12, Python 3.11, Node.js 22 and g++. Java, Go, Ruby and R were not installed. The template has `python3` but no `python`, so the session puts a `python` link to `python3` first on its `PATH`.
 - `execute_command()` runs the command through `sh -c` in the sandbox, as on Kubernetes. File uploads are checked by size and SHA-256. Downloads go through `tar` in the sandbox and the shared safe archive extraction. A relative path in `copy_to_runtime()` or `copy_from_runtime()` is taken from the workdir. An empty path raises `ValueError`.
-- If the sandbox reports that it dropped part of the output of a command or a download, the call raises `ContainerError`. It does not return the part that arrived.
+- If the sandbox reports that it dropped part of the output of a command or a download, the call raises `ContainerError`. It does not return the part that arrived. For a plot in `ArtifactSandboxSession`, the session logs a warning and skips that plot, and `run()` still returns its output.
 - With `network="none"`, Python setup creates the virtual environment but does not upgrade pip. `install()` and `run(..., libraries=...)` raise `ValueError`.
 - If a `run()` exceeds its timeout, the session closes at once and `run()` raises `SandboxTimeoutError`. A background thread deletes a sandbox that the session created, and that stops the command. Work that the timed-out run left running cannot use the session again, even after a new `open()`.
 - If a deletion fails, `close()` logs a warning and keeps the sandbox. The next `close()` or `open()` tries again. `close()` and `open()` also wait for a deletion that a timeout started.
