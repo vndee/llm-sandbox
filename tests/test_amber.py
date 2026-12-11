@@ -1,8 +1,10 @@
 """Tests for the Amber backend with a mocked Amber SDK client."""
 
 import io
+import logging
 import tarfile
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -80,10 +82,10 @@ def _open_session(handler: ExecHandler | None = None, **kwargs: Any) -> tuple[Sa
 class TestInit:
     """Construction validates options and does not reach the network."""
 
-    def test_defaults(self) -> None:
+    @patch("llm_sandbox.amber.AmberClient")
+    def test_defaults(self, client_class: MagicMock) -> None:
         """A new session uses a writable workdir and creates no client until open."""
-        with patch("llm_sandbox.amber.AmberClient") as client_class:
-            session = SandboxAmberSession()
+        session = SandboxAmberSession()
         client_class.assert_not_called()
         assert session.config.workdir == DEFAULT_AMBER_WORKDIR
         assert session.config.lang == "python"
@@ -180,14 +182,14 @@ class TestLifecycle:
         assert session.sandbox_id is None
         assert not session.is_open
 
-    def test_owned_client_is_created_on_open_and_closed_on_close(self) -> None:
+    @patch("llm_sandbox.amber.AmberClient")
+    def test_owned_client_is_created_on_open_and_closed_on_close(self, client_class: MagicMock) -> None:
         """The session owns a client made from api_key."""
         sandbox = _make_sandbox()
-        with patch("llm_sandbox.amber.AmberClient", return_value=_make_client(sandbox)) as client_class:
-            session = SandboxAmberSession(api_key="test-key", skip_environment_setup=True)
-            session.open()
-            owned = client_class.return_value
-            session.close()
+        client_class.return_value = owned = _make_client(sandbox)
+        session = SandboxAmberSession(api_key="test-key", skip_environment_setup=True)
+        session.open()
+        session.close()
         client_class.assert_called_once_with(api_key="test-key")
         owned.close.assert_called_once_with()
         sandbox.delete.assert_called_once_with()
@@ -201,17 +203,18 @@ class TestLifecycle:
             raise RuntimeError
         sandbox.delete.assert_called_once_with()
 
-    def test_failed_workdir_deletes_sandbox(self) -> None:
+    @patch("llm_sandbox.amber.AmberClient")
+    def test_failed_workdir_deletes_sandbox(self, client_class: MagicMock) -> None:
         """A workdir the sandbox user cannot create fails fast and leaves nothing running."""
         sandbox = MagicMock()
         sandbox.id = "box_test1234"
         sandbox.exec.return_value = ExecResult(
             exit_code=1, stderr=b"mkdir: cannot create directory '/sandbox': Permission denied"
         )
-        with patch("llm_sandbox.amber.AmberClient", return_value=_make_client(sandbox)) as client_class:
-            session = SandboxAmberSession(workdir="/sandbox")
-            with pytest.raises(ContainerError, match="Permission denied.*writable workdir"):
-                session.open()
+        client_class.return_value = _make_client(sandbox)
+        session = SandboxAmberSession(workdir="/sandbox")
+        with pytest.raises(ContainerError, match="Permission denied.*writable workdir"):
+            session.open()
         sandbox.delete.assert_called_once_with()
         client_class.return_value.close.assert_called_once_with()
         assert not session.is_open
@@ -229,14 +232,108 @@ class TestLifecycle:
             session.open()
         sandbox.delete.assert_called_once_with()
 
-    def test_failed_delete_is_logged_not_raised(self) -> None:
+    def test_failed_delete_is_logged_not_raised(self, caplog: pytest.LogCaptureFixture) -> None:
         """Cleanup errors do not hide the caller's own exception."""
         session, sandbox = _open_session()
         sandbox.delete.side_effect = RuntimeError("network down")
-        with patch.object(session.logger, "warning") as warning:
+        with caplog.at_level(logging.WARNING):
             session.close()
-        warning.assert_called_once()
-        assert "box_test1234" in warning.call_args.args
+        assert [record.levelno for record in caplog.records] == [logging.WARNING]
+        assert "box_test1234" in caplog.text
+        assert "network down" in caplog.text
+
+    @patch("llm_sandbox.amber.AmberClient")
+    def test_failed_delete_is_retried_by_the_next_close(self, client_class: MagicMock) -> None:
+        """A sandbox that could not be deleted stays queued, and the owned client stays open for the retry."""
+        sandbox = _make_sandbox()
+        client_class.return_value = owned = _make_client(sandbox)
+        session = SandboxAmberSession(api_key="test-key", skip_environment_setup=True)
+        session.open()
+        sandbox.delete.side_effect = [RuntimeError("network down"), None]
+        session.close()
+        assert not session.is_open
+        owned.close.assert_not_called()
+        session.close()
+        assert sandbox.delete.call_count == 2
+        owned.close.assert_called_once_with()
+        session.close()
+        assert sandbox.delete.call_count == 2
+
+    def test_already_deleted_sandbox_is_not_retried(self) -> None:
+        """A sandbox that is already gone counts as deleted."""
+        session, sandbox = _open_session()
+        sandbox.delete.side_effect = AmberNotFoundError(status=404, code="not_found", message="gone")
+        session.close()
+        session.close()
+        sandbox.delete.assert_called_once_with()
+
+    @patch.object(SandboxAmberSession, "_start_session_timer", autospec=True)
+    def test_session_timer_starts_after_the_sandbox_exists(self, start_timer: MagicMock) -> None:
+        """The session timer cannot fire while the sandbox is created, so it always has a sandbox to delete."""
+        handles: list[object] = []
+        start_timer.side_effect = lambda session: handles.append(session.container)
+        session, sandbox = _open_session()
+        assert handles == [sandbox]
+        session.close()
+
+    @patch.object(SandboxAmberSession, "_start_session_timer", autospec=True)
+    def test_session_timeout_during_open_is_not_an_attribute_error(self, start_timer: MagicMock) -> None:
+        """A session timer that closes the session during open() makes open() fail cleanly."""
+        start_timer.side_effect = lambda session: session.close()
+        sandbox = _make_sandbox()
+        session = SandboxAmberSession(client=_make_client(sandbox), skip_environment_setup=True)
+        with pytest.raises(NotOpenSessionError):
+            session.open()
+        sandbox.delete.assert_called_once_with()
+        assert not session.is_open
+
+    @patch("llm_sandbox.amber.AmberClient")
+    def test_deletion_during_open_keeps_the_new_client(self, client_class: MagicMock) -> None:
+        """A deletion that runs while open() creates the sandbox does not close the client that open() uses."""
+        sandbox = _make_sandbox()
+        client_class.return_value = client = _make_client(sandbox)
+        session = SandboxAmberSession(api_key="test-key", skip_environment_setup=True)
+
+        def create(**_kwargs: Any) -> MagicMock:
+            cleanup = threading.Thread(target=session._delete_pending)
+            cleanup.start()
+            cleanup.join(5)
+            return sandbox
+
+        client.create.side_effect = create
+        session.open()
+        client.close.assert_not_called()
+        assert session.client is client
+        session.close()
+        client.close.assert_called_once_with()
+
+    @patch("llm_sandbox.amber.AmberClient")
+    def test_reopen_waits_for_the_timeout_deletion(self, client_class: MagicMock) -> None:
+        """open() after a timeout lets the old deletion finish first, so it cannot close the client in use."""
+        release = threading.Event()
+
+        def handler(cmd: Any, **_kwargs: Any) -> ExecResult | None:
+            if isinstance(cmd, str) and cmd.startswith("python "):
+                release.wait(5)
+            return None
+
+        old, new = _make_sandbox(handler), _make_sandbox()
+        old.delete.side_effect = lambda: release.wait(5)
+        first, second = _make_client(old), _make_client(new)
+        client_class.side_effect = [first, second]
+        session = SandboxAmberSession(api_key="test-key", skip_environment_setup=True, execution_timeout=0.2)
+        session.open()
+        with pytest.raises(SandboxTimeoutError):
+            session.run("while True: pass")
+        threading.Timer(0.2, release.set).start()
+        session.open()
+        old.delete.assert_called_once_with()
+        first.close.assert_called_once_with()
+        first.create.assert_called_once()
+        second.create.assert_called_once()
+        assert session.container is new
+        second.close.assert_not_called()
+        session.close()
 
     def test_existing_sandbox_is_attached_and_not_deleted(self) -> None:
         """A sandbox passed by ID belongs to the caller."""
@@ -283,6 +380,24 @@ class TestOffline:
             f"mkdir -p {DEFAULT_AMBER_WORKDIR}/.sandbox-pip-cache",
         ]
         session.close()
+
+    def test_offline_venv_failure_fails_open(self) -> None:
+        """If the venv cannot be created, open() fails with the command output and deletes the sandbox."""
+
+        def handler(cmd: Any, **_kwargs: Any) -> ExecResult | None:
+            if isinstance(cmd, str) and cmd.startswith("python -m venv"):
+                return ExecResult(exit_code=1, stderr=b"ensurepip is not available")
+            return None
+
+        sandbox = _make_sandbox(handler)
+        sandbox.info.network = "none"
+        session = SandboxAmberSession(client=_make_client(sandbox), network="none")
+        with pytest.raises(ContainerError, match="ensurepip is not available"):
+            session.open()
+        commands = [call.args[0] for call in sandbox.exec.call_args_list[1:]]
+        assert not any("mkdir" in command for command in commands)
+        sandbox.delete.assert_called_once_with()
+        assert not session.is_open
 
     def test_offline_install_raises(self) -> None:
         """Libraries need network, so the request fails before any command runs."""
@@ -356,7 +471,7 @@ class TestExecution:
         assert errors == ["warn"]
         assert result.stdout == "café\n"
 
-    def test_failing_callback_does_not_break_the_command(self) -> None:
+    def test_failing_callback_does_not_break_the_command(self, caplog: pytest.LogCaptureFixture) -> None:
         """A callback exception is logged and the command result still returns."""
 
         def handler(_cmd: Any, **kwargs: Any) -> ExecResult:
@@ -367,10 +482,16 @@ class TestExecution:
             raise RuntimeError
 
         session, _ = _open_session(handler)
-        with patch.object(session.logger, "warning") as warning:
+        with caplog.at_level(logging.WARNING):
             result = session.execute_command("echo x", on_stdout=broken)
         assert result.stdout == "x"
-        warning.assert_called_once()
+        assert [record.levelno for record in caplog.records] == [logging.WARNING]
+
+    def test_dropped_output_raises(self) -> None:
+        """Output that the sandbox did not keep is an error, not a shorter successful result."""
+        session, _ = _open_session(lambda *_a, **_k: ExecResult(exit_code=0, stdout=b"part", dropped_bytes=10))
+        with pytest.raises(ContainerError, match="dropped 10 bytes"):
+            session.execute_command("yes | head -c 9999999")
 
     def test_empty_and_closed(self) -> None:
         """Empty commands and closed sessions fail before reaching the SDK."""
@@ -415,6 +536,109 @@ class TestExecution:
         sandbox.delete.assert_called_once_with()
         assert not session.is_open
 
+    def test_timeout_returns_before_the_delete_finishes(self) -> None:
+        """The caller gets the timeout at once, and close() waits for the deletion in the background."""
+        release = threading.Event()
+        deleting = threading.Event()
+
+        def handler(cmd: Any, **_kwargs: Any) -> ExecResult | None:
+            if isinstance(cmd, str) and cmd.startswith("python "):
+                release.wait(5)
+            return None
+
+        def slow_delete() -> None:
+            deleting.set()
+            release.wait(5)
+
+        session, sandbox = _open_session(handler, execution_timeout=0.2)
+        sandbox.delete.side_effect = slow_delete
+        started = time.monotonic()
+        with pytest.raises(SandboxTimeoutError):
+            session.run("while True: pass")
+        assert time.monotonic() - started < 2
+        assert not session.is_open
+        assert deleting.wait(5)
+        release.set()
+        session.close()
+        sandbox.delete.assert_called_once_with()
+        assert session._cleanup_thread is not None
+        assert not session._cleanup_thread.is_alive()
+
+    def test_timed_out_run_cannot_use_a_reopened_session(self, tmp_path: Path) -> None:
+        """Work that goes on after its timeout fails, and does not reach the sandbox of the reopened session."""
+        source = tmp_path / "code.py"
+        source.write_text("print('stale')")
+        resume = threading.Event()
+        finished = threading.Event()
+        rejected: list[NotOpenSessionError] = []
+
+        def old_handler(cmd: Any, **_kwargs: Any) -> ExecResult | None:
+            if cmd[:2] == ["mkdir", "-p"]:
+                resume.wait(5)
+            return None
+
+        old, new = _make_sandbox(old_handler), _make_sandbox()
+        client = MagicMock()
+        client.create.side_effect = [old, new]
+        session = SandboxAmberSession(client=client, skip_environment_setup=True)
+        session.open()
+
+        def stale_run() -> None:
+            try:
+                session.copy_to_runtime(str(source), "code.py")
+                session.execute_command("python code.py")
+            except NotOpenSessionError as error:
+                rejected.append(error)
+            finally:
+                finished.set()
+
+        with pytest.raises(SandboxTimeoutError):
+            session._execute_with_timeout(stale_run, timeout=0.2)
+        session.open()
+        resume.set()
+        assert finished.wait(5)
+        assert len(rejected) == 1
+        old.upload_file.assert_not_called()
+        new.upload_file.assert_not_called()
+        assert "python code.py" not in [call.args[0] for call in new.exec.call_args_list]
+        assert session.execute_command("echo new").exit_code == 0
+        old.delete.assert_called_once_with()
+        new.delete.assert_not_called()
+        session.close()
+
+    def test_timed_out_copy_from_runtime_keeps_its_sandbox(self, tmp_path: Path) -> None:
+        """A copy that resumes after the session reopened reads only from the sandbox it started on."""
+        resume = threading.Event()
+        finished = threading.Event()
+        old, new = _make_sandbox(), _make_sandbox()
+        client = MagicMock()
+        client.create.side_effect = [old, new]
+        session = SandboxAmberSession(client=client, skip_environment_setup=True)
+        session.open()
+        resolve = session._runtime_path
+
+        def slow_resolve(path: str) -> str:
+            resume.wait(5)
+            return resolve(path)
+
+        def stale_copy() -> None:
+            try:
+                session.copy_from_runtime("out.txt", str(tmp_path / "out.txt"))
+            except FileNotFoundError:
+                pass
+            finally:
+                finished.set()
+
+        session._runtime_path = slow_resolve  # type: ignore[method-assign]
+        with pytest.raises(SandboxTimeoutError):
+            session._execute_with_timeout(stale_copy, timeout=0.2)
+        session.open()
+        resume.set()
+        assert finished.wait(5)
+        assert any(call.args[0][0] == "tar" for call in old.exec.call_args_list)
+        assert all(call.args[0][0] != "tar" for call in new.exec.call_args_list)
+        session.close()
+
 
 class TestFiles:
     """File copies use verified SDK uploads and the shared safe tar extraction."""
@@ -444,6 +668,40 @@ class TestFiles:
             session.copy_to_runtime(str(source), "/home/agent/../root/x")
         sandbox.upload_file.assert_not_called()
 
+    def test_relative_destination_is_taken_from_the_workdir(self, tmp_path: Path) -> None:
+        """A relative destination resolves against the workdir before the parent is made."""
+        source = tmp_path / "data.txt"
+        source.write_text("hello")
+        session, sandbox = _open_session()
+        session.copy_to_runtime(str(source), "in/data.txt")
+        mkdir = ["mkdir", "-p", "--", f"{DEFAULT_AMBER_WORKDIR}/in"]
+        assert mkdir in [call.args[0] for call in sandbox.exec.call_args_list]
+        sandbox.upload_file.assert_called_once_with(str(source), f"{DEFAULT_AMBER_WORKDIR}/in/data.txt")
+
+    def test_relative_destination_rejects_traversal(self, tmp_path: Path) -> None:
+        """A relative destination with '..' is refused before any command runs."""
+        source = tmp_path / "data.txt"
+        source.write_text("x")
+        session, sandbox = _open_session()
+        calls = sandbox.exec.call_count
+        with pytest.raises(SecurityError):
+            session.copy_to_runtime(str(source), "../outside.txt")
+        assert sandbox.exec.call_count == calls
+        sandbox.upload_file.assert_not_called()
+
+    def test_empty_paths_are_refused(self, tmp_path: Path) -> None:
+        """An empty path does not stand for the whole workdir."""
+        source = tmp_path / "data.txt"
+        source.write_text("x")
+        session, sandbox = _open_session()
+        calls = sandbox.exec.call_count
+        with pytest.raises(ValueError, match="cannot be empty"):
+            session.copy_to_runtime(str(source), "")
+        with pytest.raises(ValueError, match="cannot be empty"):
+            session.copy_from_runtime("", str(tmp_path / "out"))
+        assert sandbox.exec.call_count == calls
+        sandbox.upload_file.assert_not_called()
+
     def test_copy_from_runtime(self, tmp_path: Path) -> None:
         """The tar command runs as an argument vector, and the file is extracted locally."""
         archive = _tar({"out.txt": b"result"})
@@ -454,6 +712,24 @@ class TestFiles:
         session.copy_from_runtime("/home/agent/out dir/out.txt", str(dest))
         assert sandbox.exec.call_args.args[0] == ["tar", "-C", "/home/agent/out dir", "-cf", "-", "--", "out.txt"]
         assert dest.read_bytes() == b"result"
+
+    def test_relative_source_is_taken_from_the_workdir(self, tmp_path: Path) -> None:
+        """A relative source resolves against the workdir."""
+        archive = _tar({"out.txt": b"result"})
+        session, sandbox = _open_session(
+            lambda cmd, **_k: ExecResult(exit_code=0, stdout=archive) if cmd[0] == "tar" else None
+        )
+        session.copy_from_runtime("out.txt", str(tmp_path / "copy.txt"))
+        assert sandbox.exec.call_args.args[0] == ["tar", "-C", DEFAULT_AMBER_WORKDIR, "-cf", "-", "--", "out.txt"]
+
+    def test_copy_from_runtime_reports_dropped_output(self, tmp_path: Path) -> None:
+        """An archive that the sandbox did not keep in full is an error, not a missing file."""
+        session, _ = _open_session(
+            lambda cmd, **_k: ExecResult(exit_code=0, stdout=b"part", dropped_bytes=10) if cmd[0] == "tar" else None
+        )
+        with pytest.raises(ContainerError, match="dropped 10 bytes"):
+            session.copy_from_runtime("/home/agent/big.bin", str(tmp_path / "x"))
+        assert not (tmp_path / "x").exists()
 
     def test_copy_from_runtime_missing_file(self, tmp_path: Path) -> None:
         """A path tar cannot read is reported as missing."""
@@ -505,10 +781,19 @@ class TestContainerAPI:
         sandbox.delete.assert_called_once_with()
 
     def test_dropped_output_is_not_returned_as_an_archive(self) -> None:
-        """Incomplete tar output is treated as a failed copy."""
+        """Incomplete tar output raises instead of passing part of an archive on."""
         sandbox = MagicMock()
         sandbox.exec.return_value = ExecResult(exit_code=0, stdout=b"partial", dropped_bytes=10)
-        assert AmberContainerAPI(MagicMock()).copy_from_container(sandbox, "/x") == (b"", {"size": 0})
+        with pytest.raises(ContainerError, match="Incomplete archive of /x"):
+            AmberContainerAPI(MagicMock()).copy_from_container(sandbox, "/x")
+
+    @pytest.mark.parametrize("path", ["/", "//", "/.", "."])
+    def test_path_without_a_name_is_refused(self, path: str) -> None:
+        """A path without a final name fails before any command, so tar never gets an empty member."""
+        sandbox = MagicMock()
+        with pytest.raises(ValueError, match="below the filesystem root"):
+            AmberContainerAPI(MagicMock()).copy_from_container(sandbox, path)
+        sandbox.exec.assert_not_called()
 
 
 class TestRegistry:
@@ -528,17 +813,15 @@ class TestRegistry:
         assert not capabilities.seccomp
         assert SandboxBackend("AMBER") == SandboxBackend.AMBER
 
-    def test_factory_is_lazy(self) -> None:
+    @patch("llm_sandbox.amber.SandboxAmberSession")
+    def test_factory_passes_options(self, session_class: MagicMock) -> None:
         """SandboxSession builds the Amber session with the caller's options."""
-        with patch("llm_sandbox.amber.SandboxAmberSession") as session_class:
-            result = SandboxSession(backend="amber", lang="python", size="s")
+        result = SandboxSession(backend="amber", lang="python", size="s")
         session_class.assert_called_once_with(lang="python", size="s")
         assert result is session_class.return_value
 
-    def test_missing_sdk(self) -> None:
+    @patch("llm_sandbox.session.find_spec", return_value=None)
+    def test_missing_sdk(self, _find_spec: MagicMock) -> None:
         """Without amber-sandbox installed the error names the extra to install."""
-        with (
-            patch("llm_sandbox.session.find_spec", return_value=None),
-            pytest.raises(MissingDependencyError, match=r"llm-sandbox\[amber\]"),
-        ):
+        with pytest.raises(MissingDependencyError, match=r"llm-sandbox\[amber\]"):
             SandboxSession(backend="amber")

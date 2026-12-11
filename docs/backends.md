@@ -949,9 +949,11 @@ with SandboxSession(backend="amber", lang="python") as session:
 - Commands run as the non-root user `agent`. This user cannot create `/sandbox`, so the default workdir is `/home/agent/sandbox`. If the workdir cannot be created, `open()` raises `ContainerError`.
 - `ArtifactSandboxSession` passes `workdir="/sandbox"` by default. For Amber, pass `workdir="/home/agent/sandbox"`.
 - In December 2026, the default template had Debian 12, Python 3.11, Node.js 22 and g++. Java, Go, Ruby and R were not installed. The template has `python3` but no `python`, so the session puts a `python` link to `python3` first on its `PATH`.
-- `execute_command()` runs the command through `sh -c` in the sandbox, as on Kubernetes. File uploads are checked by size and SHA-256. Downloads go through `tar` in the sandbox and the shared safe archive extraction.
+- `execute_command()` runs the command through `sh -c` in the sandbox, as on Kubernetes. File uploads are checked by size and SHA-256. Downloads go through `tar` in the sandbox and the shared safe archive extraction. A relative path in `copy_to_runtime()` or `copy_from_runtime()` is taken from the workdir. An empty path raises `ValueError`.
+- If the sandbox reports that it dropped part of the output of a command or a download, the call raises `ContainerError`. It does not return the part that arrived.
 - With `network="none"`, Python setup creates the virtual environment but does not upgrade pip. `install()` and `run(..., libraries=...)` raise `ValueError`.
-- If a `run()` exceeds its timeout, the session closes. A sandbox that the session created is deleted, and that stops the command.
+- If a `run()` exceeds its timeout, the session closes at once and `run()` raises `SandboxTimeoutError`. A background thread deletes a sandbox that the session created, and that stops the command. Work that the timed-out run left running cannot use the session again, even after a new `open()`.
+- If a deletion fails, `close()` logs a warning and keeps the sandbox. The next `close()` or `open()` tries again. `close()` and `open()` also wait for a deletion that a timeout started.
 - An attached sandbox keeps the base session rules: for Python, `run()` expects the virtual environment at `<workdir>/.sandbox-venv`. `execute_command()` and file copies work in any sandbox. The session creates `<workdir>/.sandbox-bin` in an attached sandbox too.
 - Container options (`image`, `dockerfile`, `commit_container`, `keep_template` and `runtime_configs`) raise `ValueError`. Pooling and interactive sessions are not supported.
 

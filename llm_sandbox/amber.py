@@ -7,13 +7,13 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast
 
-from amber_sdk import DEFAULT_TTL_SECONDS, AmberClient, AmberError, ExecResult, Sandbox
+from amber_sdk import DEFAULT_TTL_SECONDS, AmberClient, AmberError, AmberNotFoundError, ExecResult, Sandbox
 
 from llm_sandbox.const import EncodingErrorsType, SupportedLanguage
 from llm_sandbox.core.config import SessionConfig
 from llm_sandbox.core.session_base import BaseSession
 from llm_sandbox.data import ConsoleOutput, StreamCallback
-from llm_sandbox.exceptions import CommandEmptyError, ContainerError, NotOpenSessionError
+from llm_sandbox.exceptions import CommandEmptyError, ContainerError, NotOpenSessionError, SandboxTimeoutError
 from llm_sandbox.security import SecurityPolicy
 
 AmberNetwork = Literal["none", "trusted", "public"]
@@ -113,10 +113,22 @@ class AmberContainerAPI:
             container.upload_file(src, dest)
 
     def copy_from_container(self, container: Any, src: str, **_kwargs: Any) -> tuple[bytes, dict]:
-        """Return a tar archive of a sandbox path, or empty bytes when the path cannot be archived."""
+        """Return a tar archive of a sandbox path, or empty bytes when tar cannot read the path.
+
+        Raises:
+            ValueError: If the path has no final name, such as the filesystem root.
+            ContainerError: If the sandbox reports that it dropped part of the archive.
+
+        """
         path = PurePosixPath(src)
+        if not path.name:
+            msg = f"Cannot archive {src}: name a file or directory below the filesystem root"
+            raise ValueError(msg)
         result = container.exec(["tar", "-C", str(path.parent), "-cf", "-", "--", path.name])
-        if not result.ok or result.dropped_bytes:
+        if result.dropped_bytes:
+            msg = f"Incomplete archive of {src}: the sandbox dropped {result.dropped_bytes} bytes"
+            raise ContainerError(msg)
+        if not result.ok:
             return b"", {"size": 0}
         return result.stdout, {"size": len(result.stdout)}
 
@@ -230,10 +242,10 @@ class SandboxAmberSession(BaseSession):
         )
         super().__init__(config=config, libraries=libraries)
 
-        self.stream = stream
+        self.stream: bool = stream
         self.client: AmberClient | None = client
-        self._owns_client = client is None
-        self._api_key = api_key
+        self._owns_client: bool = client is None
+        self._api_key: str | None = api_key
         self._create_options: dict[str, Any] = {
             "size": size,
             "network": network,
@@ -243,7 +255,18 @@ class SandboxAmberSession(BaseSession):
         }
         self.container_api: AmberContainerAPI
         self._env: dict[str, str] = {}
-        self._close_lock = threading.Lock()
+        # _state_lock guards the sandbox handle and generation. _cleanup_lock serializes remote deletions.
+        self._state_lock: threading.Lock = threading.Lock()
+        self._cleanup_lock: threading.Lock = threading.Lock()
+        # Sandboxes the session created and has not deleted yet. A failed deletion stays here for the next close().
+        self._pending_deletes: list[Sandbox] = []
+        # Each close() starts a new generation. A run bound to an older generation cannot use the session.
+        self._generation: int = 0
+        self._run_binding: threading.local = threading.local()
+        # The thread that deletes the sandbox after a timeout. open() and close() wait for it.
+        self._cleanup_thread: threading.Thread | None = None
+        # True while open() builds the session, so that no deletion closes the client that open() uses.
+        self._opening: bool = False
 
     @property
     def sandbox_id(self) -> str | None:
@@ -262,7 +285,11 @@ class SandboxAmberSession(BaseSession):
         """
         if self.is_open and self.container is not None:
             return
-        super().open()
+        # Finish a deletion left by an earlier close() or timeout first, so that it cannot close the client in use.
+        self._join_cleanup()
+        self._delete_pending()
+        with self._state_lock:
+            self._opening = True
         try:
             if self.client is None:
                 self.client = AmberClient(api_key=self._api_key)
@@ -274,42 +301,190 @@ class SandboxAmberSession(BaseSession):
                 self.container = self.container_api.create_container(self._create_options)
                 self._log(f"Created Amber sandbox {self.container.id}")
 
+            # The session timer starts after the sandbox handle is set, so a timer that fires has a sandbox to delete.
+            super().open()
             self._prepare_workdir()
             self.environment_setup()
         except BaseException:
+            with self._state_lock:
+                self._opening = False
             self.close()
             raise
+        with self._state_lock:
+            self._opening = False
 
     def close(self) -> None:
         r"""Delete a sandbox that the session created, or detach from an existing one.
 
-        Safe to call more than once and from the timeout thread.
+        Safe to call more than once and from any thread. If a deletion fails, the session keeps the sandbox and
+        tries again on the next ``close()``. An owned client stays open until no deletion is left.
         """
-        with self._close_lock:
+        self._invalidate()
+        self._join_cleanup()
+        self._delete_pending()
+
+    def _join_cleanup(self) -> None:
+        """Wait for the deletion that a timeout started, if it still runs."""
+        thread = self._cleanup_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join()
+
+    def _invalidate(self, generation: int | None = None) -> bool:
+        """Close the session to new work at once, and queue a sandbox that the session created for deletion.
+
+        Args:
+            generation: If given, do nothing unless the session is still in this generation.
+
+        Returns:
+            bool: True if the session had a sandbox.
+
+        """
+        with self._state_lock:
+            if generation is not None and generation != self._generation:
+                return False
             super().close()
+            self._generation += 1
             sandbox, self.container = self.container, None
-            if sandbox is not None:
+            if sandbox is not None and not self.using_existing_container:
+                self._pending_deletes.append(sandbox)
+        if sandbox is not None and self.using_existing_container:
+            try:
+                sandbox.close()
+                self._log(f"Detached from Amber sandbox {sandbox.id}")
+            except Exception as e:  # noqa: BLE001 - cleanup must not mask the original error
+                self.logger.warning("Could not detach from Amber sandbox %s: %s", sandbox.id, e)
+        return sandbox is not None
+
+    def _delete_pending(self) -> None:
+        """Delete the queued sandboxes. Then close an owned client if the session does not need it any more."""
+        with self._cleanup_lock:
+            with self._state_lock:
+                pending, self._pending_deletes = self._pending_deletes, []
+            failed: list[Sandbox] = []
+            for sandbox in pending:
                 try:
-                    if self.using_existing_container:
-                        sandbox.close()
-                        self._log(f"Detached from Amber sandbox {sandbox.id}")
-                    else:
-                        self.container_api.stop_container(sandbox)
-                        self._log(f"Deleted Amber sandbox {sandbox.id}")
+                    self.container_api.stop_container(sandbox)
+                    self._log(f"Deleted Amber sandbox {sandbox.id}")
+                except AmberNotFoundError:
+                    self._log(f"Amber sandbox {sandbox.id} was already deleted")
                 except Exception as e:  # noqa: BLE001 - cleanup must not mask the original error
-                    self.logger.warning("Could not clean up Amber sandbox %s: %s", sandbox.id, e)
-            if self._owns_client and self.client is not None:
-                self.client.close()
-                self.client = None
+                    self.logger.warning("Could not delete Amber sandbox %s: %s. close() tries again.", sandbox.id, e)
+                    failed.append(sandbox)
+            client = None
+            with self._state_lock:
+                self._pending_deletes[:0] = failed
+                if self._owns_client and self.container is None and not self._pending_deletes and not self._opening:
+                    client, self.client = self.client, None
+            if client is not None:
+                client.close()
+
+    def _sandbox_for_work(self) -> Any:
+        """Return the open sandbox for a command or a copy.
+
+        Raises:
+            NotOpenSessionError: If the session has no sandbox, or the calling run started before the last close.
+
+        """
+        with self._state_lock:
+            generation = getattr(self._run_binding, "generation", None)
+            if self.container is None or (generation is not None and generation != self._generation):
+                raise NotOpenSessionError
+            return self.container
+
+    def _execute_with_timeout(
+        self, func: Any, *args: Any, timeout: float | None = None, force_kill_on_timeout: bool = True, **kwargs: Any
+    ) -> Any:
+        """Run the work bound to the session's current sandbox.
+
+        Work that goes on after a timeout cannot use the session again, also after the session reopens. On a
+        timeout, the session closes at once and deletes the sandbox in the background.
+        """
+        generation = self._generation
+
+        def bound(*inner_args: Any, **inner_kwargs: Any) -> Any:
+            previous = getattr(self._run_binding, "generation", None)
+            self._run_binding.generation = generation
+            try:
+                return func(*inner_args, **inner_kwargs)
+            finally:
+                self._run_binding.generation = previous
+
+        try:
+            return super()._execute_with_timeout(bound, *args, timeout=timeout, force_kill_on_timeout=False, **kwargs)
+        except SandboxTimeoutError:
+            if force_kill_on_timeout:
+                self._expire(generation)
+            raise
+
+    def _expire(self, generation: int | None = None) -> None:
+        """Close the session at once, and delete its sandbox in a background thread."""
+        if self._invalidate(generation):
+            thread = threading.Thread(target=self._delete_pending, name="amber-timeout-cleanup")
+            self._cleanup_thread = thread
+            thread.start()
+
+    def _runtime_path(self, path: str) -> str:
+        """Return a sandbox path. A relative path is taken from the workdir.
+
+        Raises:
+            ValueError: If the path is empty.
+            SecurityError: If the path contains '..'.
+
+        """
+        if not path:
+            msg = "Sandbox path cannot be empty"
+            raise ValueError(msg)
+        posix = PurePosixPath(self._validate_container_path(path))
+        return str(posix if posix.is_absolute() else PurePosixPath(self.config.workdir) / posix)
+
+    def copy_to_runtime(self, src: str, dest: str) -> None:
+        """Copy a local file or directory into the sandbox. A relative ``dest`` is taken from the workdir.
+
+        Raises:
+            FileNotFoundError: If ``src`` does not exist.
+            NotOpenSessionError: If the session closed while the parent directory was made.
+            SecurityError: If ``dest`` contains '..'.
+
+        """
+        sandbox = self._sandbox_for_work()
+        dest = self._runtime_path(dest)
+        src_path = Path(src)
+        if not (src_path.is_file() or src_path.is_dir()):
+            msg = f"Source path {src} does not exist or is not accessible"
+            raise FileNotFoundError(msg)
+        if self.verbose:
+            self.logger.info("Copying %s to %s", src, dest)
+        self._ensure_directory_exists(str(PurePosixPath(dest).parent))
+        if self._sandbox_for_work() is not sandbox:
+            raise NotOpenSessionError
+        self.container_api.copy_to_container(sandbox, src, dest)
+
+    def copy_from_runtime(self, src: str, dest: str) -> None:
+        """Copy a sandbox file or directory to ``dest``. A relative ``src`` is taken from the workdir.
+
+        Raises:
+            FileNotFoundError: If ``src`` does not exist in the sandbox.
+
+        """
+        sandbox = self._sandbox_for_work()
+        src = self._runtime_path(src)
+        if self.verbose:
+            self.logger.info("Copying %s to %s", src, dest)
+        bits, stat = self.container_api.copy_from_container(sandbox, src)
+        if not stat.get("size", 0):
+            msg = f"File {src} not found in container"
+            raise FileNotFoundError(msg)
+        self._extract_archive_safely(bits, dest)
 
     def _prepare_workdir(self) -> None:
         """Create the workdir and session bin directory, and build the command environment."""
         bin_dir = f"{self.config.workdir}/{AMBER_BIN_DIR_NAME}"
-        _, result = self.container_api.execute_command(self.container, ["sh", "-c", _PREPARE_SCRIPT, "sh", bin_dir])
+        sandbox = self._sandbox_for_work()
+        _, result = self.container_api.execute_command(sandbox, ["sh", "-c", _PREPARE_SCRIPT, "sh", bin_dir])
         if not result.ok:
             detail = result.stderr.decode("utf-8", errors="replace").strip()
             msg = (
-                f"Could not create workdir {self.config.workdir} in Amber sandbox {self.container.id}: {detail}. "
+                f"Could not create workdir {self.config.workdir} in Amber sandbox {sandbox.id}: {detail}. "
                 f"Commands run as a non-root user. Use a writable workdir such as {DEFAULT_AMBER_WORKDIR}."
             )
             raise ContainerError(msg)
@@ -339,10 +514,14 @@ class SandboxAmberSession(BaseSession):
         if not offline_python:
             super().environment_setup()
             return
-        self.execute_commands([
+        result = self.execute_commands([
             (f"python -m venv --system-site-packages {self._python_env_dir}", None),
             (f"mkdir -p {self._python_pip_cache_dir}", None),
         ])
+        if result.exit_code:
+            detail = (result.stderr or result.stdout).strip()
+            msg = f"Could not set up the Python environment in Amber sandbox {self.sandbox_id}: {detail}"
+            raise ContainerError(msg)
         self.install(self._initial_libraries)
 
     def install(self, libraries: list[str] | None = None) -> None:
@@ -382,8 +561,7 @@ class SandboxAmberSession(BaseSession):
         """
         if not command:
             raise CommandEmptyError
-        if not self.container:
-            raise NotOpenSessionError
+        sandbox = self._sandbox_for_work()
 
         if self.verbose:
             self.logger.info("Executing command: %s", command)
@@ -393,7 +571,7 @@ class SandboxAmberSession(BaseSession):
             for callback in (on_stdout, on_stderr)
         ]
         exit_code, result = self.container_api.execute_command(
-            self.container,
+            sandbox,
             command,
             workdir=workdir,
             env=self._env,
@@ -403,6 +581,9 @@ class SandboxAmberSession(BaseSession):
         for decoder in decoders:
             if decoder is not None:
                 decoder.flush()
+        if result.dropped_bytes:
+            msg = f"Incomplete output: the sandbox dropped {result.dropped_bytes} bytes of the command's output"
+            raise ContainerError(msg)
 
         stdout, stderr = self._process_non_stream_output(result)
         if self.verbose:
@@ -430,7 +611,7 @@ class SandboxAmberSession(BaseSession):
 
     def _ensure_directory_exists(self, path: str) -> None:
         """Create a directory in the sandbox without a shell."""
-        exit_code, result = self.container_api.execute_command(self.container, ["mkdir", "-p", "--", path])
+        exit_code, result = self.container_api.execute_command(self._sandbox_for_work(), ["mkdir", "-p", "--", path])
         if exit_code != 0:
             error = result.stderr.decode("utf-8", errors="replace").strip()
             self._log(f"Failed to create directory {path}: {error}", "error")
@@ -440,13 +621,16 @@ class SandboxAmberSession(BaseSession):
 
     def get_archive(self, path: str) -> tuple[bytes, dict]:
         """Return a tar archive of a sandbox path, as the artifact handlers expect."""
-        if not self.container:
-            raise NotOpenSessionError
-        return self.container_api.copy_from_container(self.container, path)
+        sandbox = self._sandbox_for_work()
+        return self.container_api.copy_from_container(sandbox, path)
 
     def _handle_timeout(self) -> None:
-        """Close the session. Deleting the sandbox stops the command that timed out."""
-        self.close()
+        """Close the session at once, and delete its sandbox in a background thread.
+
+        Deleting the sandbox stops the command that timed out. The caller gets the timeout without waiting for the
+        deletion. A later ``close()`` or ``open()`` waits for that deletion, and tries again if it failed.
+        """
+        self._expire()
 
     def _connect_to_existing_container(self, container_id: str) -> None:
         """Attach to an existing Amber sandbox.
