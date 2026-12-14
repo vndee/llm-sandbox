@@ -782,10 +782,16 @@ pod_manifest = {
         # Must match a RuntimeClass on your cluster,
         # e.g. "gvisor", "kata" or "edera"
         "runtimeClassName": "gvisor",
+        # Don't give untrusted code a Kubernetes API token
+        "automountServiceAccountToken": False,
         "containers": [{
             "name": "sandbox",
             "image": "python:3.11-slim",
             "tty": True,
+            "resources": {
+                "requests": {"memory": "256Mi", "cpu": "250m"},
+                "limits": {"memory": "512Mi", "cpu": "500m"},
+            },
             # env_vars is ignored when pod_manifest is supplied,
             # so set environment variables here
             "env": [{"name": "PYTHONUNBUFFERED", "value": "1"}],
@@ -803,7 +809,9 @@ with SandboxSession(
     result = session.run("print('hello from gVisor')")
 ```
 
-The manifest's `metadata.namespace` must match `kube_namespace`. The pod is created in `kube_namespace`, which defaults to `"default"`, and Kubernetes rejects a pod whose manifest names a different namespace.
+The manifest's `metadata.namespace` must match `kube_namespace`. The pod is created in `kube_namespace`, which defaults to `"default"`, and Kubernetes rejects a pod whose manifest names a different namespace. LLM Sandbox does not create the namespace, so it must already exist: create it with `kubectl create namespace llm-sandbox-prod`, or use an existing namespace in both places.
+
+`automountServiceAccountToken: False` stops Kubernetes from mounting the namespace's default ServiceAccount token into the pod, so code in the sandbox can't use that account's API permissions. The `resources` block caps how much CPU and memory the sandbox can use.
 
 When you supply `pod_manifest`, the `env_vars` argument is not applied. List any environment variables the sandbox needs in the container's `env` field, as above.
 
