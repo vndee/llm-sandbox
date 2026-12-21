@@ -768,6 +768,54 @@ pod_manifest = {
    # Use dedicated namespaces
    kube_namespace="llm-sandbox-prod"
    ```
+4. **Hardened Runtime for Untrusted Code**
+
+Ordinary pods share the node's kernel. For deliberately adversarial code, run the sandbox pod under a sandboxed runtime by setting `runtimeClassName` in a custom pod manifest. LLM Sandbox passes the manifest's `spec` (including `runtimeClassName`) to Kubernetes as written, so this needs no library changes, only a cluster where the runtime and its RuntimeClass are installed. The one field it changes is `metadata.name`, which it replaces with its own generated pod name. Options include [gVisor](https://gvisor.dev/docs/) (a userspace kernel), [Kata Containers](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/how-to-use-k8s-with-containerd-and-kata.md) (a lightweight VM per pod) and [Edera](https://docs.edera.dev/) (a VM per pod on a type-1 hypervisor).
+
+```python
+pod_manifest = {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    # "name" is replaced by LLM Sandbox's generated pod name
+    "metadata": {"name": "sandbox-pod", "namespace": "llm-sandbox-prod"},
+    "spec": {
+        # Must match a RuntimeClass on your cluster,
+        # e.g. "gvisor", "kata" or "edera"
+        "runtimeClassName": "gvisor",
+        # Don't give untrusted code a Kubernetes API token
+        "automountServiceAccountToken": False,
+        "containers": [{
+            "name": "sandbox",
+            "image": "python:3.11-slim",
+            "tty": True,
+            "resources": {
+                "requests": {"memory": "256Mi", "cpu": "250m"},
+                "limits": {"memory": "512Mi", "cpu": "500m"},
+            },
+            # env_vars is ignored when pod_manifest is supplied,
+            # so set environment variables here
+            "env": [{"name": "PYTHONUNBUFFERED", "value": "1"}],
+        }],
+    },
+}
+
+with SandboxSession(
+    backend=SandboxBackend.KUBERNETES,
+    lang="python",
+    # Must match metadata.namespace above
+    kube_namespace="llm-sandbox-prod",
+    pod_manifest=pod_manifest,
+) as session:
+    result = session.run("print('hello from gVisor')")
+```
+
+The manifest's `metadata.namespace` must match `kube_namespace`. The pod is created in `kube_namespace`, which defaults to `"default"`, and Kubernetes rejects a pod whose manifest names a different namespace. LLM Sandbox does not create the namespace, so it must already exist: create it with `kubectl create namespace llm-sandbox-prod`, or use an existing namespace in both places.
+
+`automountServiceAccountToken: False` stops Kubernetes from mounting the namespace's default ServiceAccount token into the pod, so code in the sandbox can't use that account's API permissions. The `resources` block caps how much CPU and memory the sandbox can use.
+
+When you supply `pod_manifest`, the `env_vars` argument is not applied. List any environment variables the sandbox needs in the container's `env` field, as above.
+
+If no RuntimeClass by that name exists, Kubernetes rejects the pod when it is created. Check what your cluster offers with `kubectl get runtimeclass`.
 
 ## Podman Backend
 
