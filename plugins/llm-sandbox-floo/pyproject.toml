@@ -1,0 +1,44 @@
+[project]
+name = "llm-sandbox-floo"
+version = "0.1.0"
+description = "Floo backend plugin for LLM Sandbox: run LLM-generated code in Floo's hosted sandboxes"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Floo" }]
+keywords = ["llm", "sandbox", "code-execution", "floo", "llm-sandbox"]
+classifiers = [
+    "Intended Audience :: Developers",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+# Per INTEGRATIONS.md, a plugin package depends on llm-sandbox; it is not a
+# fork or a vendored copy of it. floo-sandbox is Floo's own Python SDK.
+dependencies = [
+    "llm-sandbox>=0.3.13",
+    "floo-sandbox>=0.2.0",
+]
+
+[project.urls]
+Homepage = "https://getfloo.com"
+Documentation = "https://getfloo.com/docs/guides/mcp"
+Repository = "https://github.com/vndee/llm-sandbox"
+
+# The backend entry point INTEGRATIONS.md describes. Core's current
+# registration interface is llm_sandbox.register_backend (there is no
+# automatic entry-point discovery yet, see docs/backends.md), and importing
+# llm_sandbox_floo performs that registration; this entry point names the
+# same function for discovery-based loaders.
+[project.entry-points."llm_sandbox.backends"]
+floo = "llm_sandbox_floo:register_floo_backend"
+
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/llm_sandbox_floo"]
