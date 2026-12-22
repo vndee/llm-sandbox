@@ -113,6 +113,13 @@ def _wsl2_bubblewrap_factory(*args: Any, **kwargs: Any) -> "BaseSession":
     return Wsl2BubblewrapSession(*args, **kwargs)
 
 
+def _amber_factory(*args: Any, **kwargs: Any) -> "BaseSession":
+    """Import the Amber SDK only when its backend is selected."""
+    from llm_sandbox.amber import SandboxAmberSession
+
+    return SandboxAmberSession(*args, **kwargs)
+
+
 _CONTAINER_CAPABILITIES = BackendCapabilities(
     container_images=True,
     interactive=True,
@@ -169,6 +176,12 @@ _BACKENDS = {
             "wsl2-bubblewrap",
             _wsl2_bubblewrap_factory,
             BackendCapabilities(platforms=("win32",), filesystem_isolation=True, network_isolation=True, seccomp=True),
+            builtin=True,
+        ),
+        BackendDefinition(
+            "amber",
+            _amber_factory,
+            BackendCapabilities(filesystem_isolation=True, network_isolation=True, daemon_required=True),
             builtin=True,
         ),
     )

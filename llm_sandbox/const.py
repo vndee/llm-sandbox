@@ -66,6 +66,7 @@ class SandboxBackend(StrEnum):
     NSJAIL = "nsjail"
     WINDOWS_MXC = "windows-mxc"
     WSL2_BUBBLEWRAP = "wsl2-bubblewrap"
+    AMBER = "amber"
 
 
 class SupportedLanguage(StrEnum):

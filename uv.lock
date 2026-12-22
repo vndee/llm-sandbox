@@ -12,6 +12,18 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "amber-sandbox"
+version = "0.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a3/14/979e177fbca2111e04fc7c09dad1e08c43bdbf988ab4a1146db3eba76a5b/amber_sandbox-0.2.1.tar.gz", hash = "sha256:9b393d29dcbd80aef37df9eab7c95d4c4ad386b2b1706e71e26c54611d8f61b1", size = 153797, upload-time = "2026-12-09T07:52:40.565Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/97/e7/8f0ae95fd1c72cddc7467768181a15a772b6a40d3a1d3158f29dc4cbee37/amber_sandbox-0.2.1-py3-none-any.whl", hash = "sha256:19b33c6cf3d35c4a982c780cc2833a158146d5978c8b4351d4eca95a43658561", size = 106561, upload-time = "2026-12-09T07:52:39.652Z" },
+]
+
+[[package]]
 name = "annotated-types"
 version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1000,6 +1012,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+amber = [
+    { name = "amber-sandbox" },
+]
 docker = [
     { name = "docker" },
 ]
@@ -1026,6 +1041,7 @@ podman = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "amber-sandbox" },
     { name = "deptry" },
     { name = "docker" },
     { name = "filelock", marker = "python_full_version >= '3.11'" },
@@ -1057,6 +1073,7 @@ native-tests = [
 
 [package.metadata]
 requires-dist = [
+    { name = "amber-sandbox", marker = "extra == 'amber'", specifier = ">=0.2.1" },
     { name = "docker", marker = "extra == 'docker'", specifier = ">=7.1.0" },
     { name = "docker", marker = "extra == 'mcp-docker'", specifier = ">=7.1.0" },
     { name = "docker", marker = "extra == 'mcp-podman'", specifier = ">=7.1.0" },
@@ -1070,10 +1087,11 @@ requires-dist = [
     { name = "podman", marker = "extra == 'podman'", specifier = ">=5.4.0.1" },
     { name = "pydantic", specifier = ">=2.11.5" },
 ]
-provides-extras = ["docker", "k8s", "podman", "mcp-docker", "mcp-podman", "mcp-k8s"]
+provides-extras = ["docker", "k8s", "podman", "mcp-docker", "mcp-podman", "mcp-k8s", "amber"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "amber-sandbox", specifier = ">=0.2.1" },
     { name = "deptry", specifier = ">=0.23.0" },
     { name = "docker", specifier = ">=7.1.0" },
     { name = "filelock", marker = "python_full_version >= '3.11'", specifier = ">=4.2.1" },
