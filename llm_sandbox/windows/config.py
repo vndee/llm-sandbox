@@ -24,8 +24,7 @@ def windows_policy_path(value: str) -> str:
         msg = "MXC paths must be absolute local drive paths without traversal or device namespaces"
         raise ValueError(msg)
     for part in path.parts[1:]:
-        # upper() first so that e.g. a dotless i still matches, as Windows device names are compared in upper case.
-        stem = part.split(".", 1)[0].rstrip(" ").upper().casefold()
+        stem = part.split(".", 1)[0].rstrip(" ").casefold()
         if (
             any(character < " " or character in '<>:"|?*' for character in part)
             or part.endswith((".", " "))
