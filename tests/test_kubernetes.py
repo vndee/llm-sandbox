@@ -3,6 +3,7 @@
 import io
 import tarfile
 import tempfile
+from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
@@ -1503,6 +1504,29 @@ class TestSandboxKubernetesSessionInheritance:
             mock_copy_from.return_value = (b"", {"size": 0})
             with pytest.raises(FileNotFoundError, match="not found in container"):
                 session.copy_from_runtime("/pod/missing.txt", "/host/dest.txt")
+
+    @patch("kubernetes.config.load_kube_config")
+    @patch("llm_sandbox.kubernetes.CoreV1Api")
+    @patch("llm_sandbox.language_handlers.factory.LanguageHandlerFactory.create_handler")
+    def test_copy_from_runtime_empty_file(
+        self, mock_create_handler: MagicMock, mock_core_v1_api: MagicMock, mock_load_config: MagicMock, tmp_path: Path
+    ) -> None:
+        """Test that copy_from_runtime copies a file without content."""
+        mock_create_handler.return_value = MagicMock()
+
+        session = SandboxKubernetesSession()
+        session.container = "test-pod"
+
+        tar_buffer = io.BytesIO()
+        with tarfile.open(fileobj=tar_buffer, mode="w") as tar:
+            tar.addfile(tarfile.TarInfo(name="stderr.log"))
+        dest = tmp_path / "stderr.log"
+
+        with patch.object(session.container_api, "copy_from_container") as mock_copy_from:
+            mock_copy_from.return_value = (tar_buffer.getvalue(), {"size": 0})
+            session.copy_from_runtime("/sandbox/stderr.log", str(dest))
+
+        assert dest.read_bytes() == b""
 
     @patch("kubernetes.config.load_kube_config")
     @patch("llm_sandbox.kubernetes.CoreV1Api")
