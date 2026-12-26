@@ -841,6 +841,16 @@ class TestBaseSessionContextManager:
 
         mock_close.assert_called_once_with()
 
+    def test_context_manager_keeps_open_error_if_close_fails(self) -> None:
+        """Test that an error in the cleanup does not replace the error of open()."""
+        with (
+            patch.object(self.session, "open", side_effect=CommandFailedError("install pandsa", 1, "not found")),
+            patch.object(self.session, "close", side_effect=RuntimeError("container is gone")),
+            pytest.raises(CommandFailedError, match="install pandsa"),
+            self.session,
+        ):
+            pytest.fail("The block must not run")
+
     def test_context_manager_exception(self) -> None:
         """Test context manager when exception occurs."""
         with (

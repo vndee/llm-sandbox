@@ -598,9 +598,19 @@ class BaseSession(
         try:
             self.open()
         except BaseException:
-            self.close()
+            self._close_after_failed_open()
             raise
         return self
+
+    def _close_after_failed_open(self) -> None:
+        r"""Release what `open()` created before it failed.
+
+        An error during the cleanup is only logged, so that the caller gets the error of `open()`.
+        """
+        try:
+            self.close()
+        except Exception:
+            self.logger.exception("Failed to close the session after an error in open()")
 
     def __exit__(
         self,

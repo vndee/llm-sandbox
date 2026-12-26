@@ -437,6 +437,14 @@ class SandboxDockerSession(BaseSession):
         if self.is_create_template and not self.keep_template and self.docker_image:
             self._cleanup_image()
 
+    def _close_after_failed_open(self) -> None:
+        r"""Release what `open()` created, without committing a container whose setup did not finish."""
+        commit_container, self.commit_container = self.commit_container, False
+        try:
+            super()._close_after_failed_open()
+        finally:
+            self.commit_container = commit_container
+
     def _commit_container(self) -> None:
         """Commit container to new image."""
         full_tag: str | None = None
