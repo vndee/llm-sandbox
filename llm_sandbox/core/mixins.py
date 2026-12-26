@@ -185,7 +185,7 @@ class FileOperationsMixin:
         if self.verbose:
             self.logger.info("Copying %s to %s", src, dest)
 
-        dest_dir = str(Path(dest).parent)
+        dest_dir = str(PurePosixPath(dest).parent)
         if dest_dir:
             self._ensure_directory_exists(dest_dir)
 
