@@ -86,6 +86,9 @@ class SandboxDockerSession(BaseSession):
     within the Docker container.
     """
 
+    # On the class, because subclasses don't all call our __init__
+    _setup_unfinished: bool = False
+
     def __init__(
         self,  # NOSONAR
         client: docker.DockerClient | None = None,
@@ -372,6 +375,7 @@ class SandboxDockerSession(BaseSession):
 
         """
         super().open()
+        self._setup_unfinished = True
 
         if self.using_existing_container and self.config.container_id:
             # Connect to existing container
@@ -397,12 +401,14 @@ class SandboxDockerSession(BaseSession):
 
         # Setup environment (skipped for existing containers)
         self.environment_setup()
+        self._setup_unfinished = False
 
     def close(self) -> None:
         r"""Close the Docker sandbox session.
 
         This method cleans up Docker resources by:
-        1. Committing the container to a new image if `commit_container` is True.
+        1. Committing the container to a new image if `commit_container` is True
+            and `open()` finished setting it up.
         2. Stopping and removing the running Docker container (only if we created it).
         3. Removing the Docker image if `is_create_template` is True (image was built or pulled
             during this session), `keep_template` is False, and the image is not in use by
@@ -417,7 +423,7 @@ class SandboxDockerSession(BaseSession):
         super().close()
 
         if self.container:
-            if self.commit_container and self.docker_image:
+            if self.commit_container and self.docker_image and not self._setup_unfinished:
                 self._commit_container()
 
             # Only stop/remove container if we created it (not existing container)
@@ -436,14 +442,6 @@ class SandboxDockerSession(BaseSession):
 
         if self.is_create_template and not self.keep_template and self.docker_image:
             self._cleanup_image()
-
-    def _close_after_failed_open(self) -> None:
-        r"""Release what `open()` created, without committing a container whose setup did not finish."""
-        commit_container, self.commit_container = self.commit_container, False
-        try:
-            super()._close_after_failed_open()
-        finally:
-            self.commit_container = commit_container
 
     def _commit_container(self) -> None:
         """Commit container to new image."""
