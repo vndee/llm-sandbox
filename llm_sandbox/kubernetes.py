@@ -5,7 +5,7 @@ import tarfile
 import time
 import uuid
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from kubernetes import client as k8s_client
@@ -150,7 +150,7 @@ class KubernetesContainerAPI:
             msg = f"Source path {src} does not exist or is not accessible"
             raise FileNotFoundError(msg)
 
-        dest_dir = str(Path(dest).parent)
+        dest_dir = str(PurePosixPath(dest).parent)
         container_name = kwargs.get("container_name")  # Get the specific container name
 
         # Create destination directory
@@ -278,7 +278,7 @@ class KubernetesContainerAPI:
             mtime = 0
             file_name = src
 
-        src_path = Path(src)
+        src_path = PurePosixPath(src)
         parent_dir = src_path.parent
         target_name = src_path.name
         base64_command = f"tar -C {shlex.quote(str(parent_dir))} -cf - {shlex.quote(target_name)} | base64 -w 0"
@@ -708,7 +708,7 @@ class SandboxKubernetesSession(BaseSession):
         if self.verbose:
             self.logger.info("Copying %s to %s", src, dest)
 
-        dest_dir = str(Path(dest).parent)
+        dest_dir = str(PurePosixPath(dest).parent)
         if dest_dir:
             self._ensure_directory_exists(dest_dir)
 
