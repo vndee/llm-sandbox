@@ -38,10 +38,11 @@ CONTAINER_BACKENDS = {"docker", "podman", "micromamba"}
 POD_OWNER_LABEL = "llm-sandbox-benchmark-owner"
 POD_CLEANUP_TIMEOUT = 60.0
 STREAM_BACKENDS = CONTAINER_BACKENDS | {"bubblewrap", "nsjail", "windows-mxc", "wsl2-bubblewrap"}
+PYTHON_IMAGE = "python:3.11-slim"
 DEFAULT_IMAGES = {
-    "docker": "python:3.11-slim",
-    "podman": "python:3.11-slim",
-    "kubernetes": "python:3.11-slim",
+    "docker": PYTHON_IMAGE,
+    "podman": PYTHON_IMAGE,
+    "kubernetes": PYTHON_IMAGE,
     "micromamba": "mambaorg/micromamba:2.3.2",
 }
 ENVIRONMENT_CODE = (
@@ -115,6 +116,13 @@ def timed(
         return result
     finally:
         checkpoint()
+
+
+def completion_status(passed: int, expected: int) -> str:
+    """Classify a run by how many of its expected trials passed."""
+    if passed == expected:
+        return "passed"
+    return "partial" if passed else "failed"
 
 
 def summarize(trials: list[dict[str, Any]]) -> dict[str, Any]:
@@ -514,7 +522,7 @@ def benchmark_backend(
             break
     passed = sum(trial["status"] == "passed" for trial in record["trials"])
     record["successful_trials"] = passed
-    record["status"] = "passed" if passed == settings.trials else "partial" if passed else "failed"
+    record["status"] = completion_status(passed, settings.trials)
     progress(f"{name}: {record['status']} ({passed}/{settings.trials} complete valid trials)")
     checkpoint()
 

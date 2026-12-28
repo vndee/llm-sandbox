@@ -232,7 +232,7 @@ def finish_records(document: dict[str, Any], expected_trials: int) -> None:
         passed = sum(trial["status"] == "passed" for trial in trials)
         record["successful_trials"] = passed
         record["failed_trials"] = sum(trial["status"] == "failed" for trial in trials)
-        record["status"] = "passed" if passed == expected_trials else "partial" if passed else "failed"
+        record["status"] = base.completion_status(passed, expected_trials)
         if document["profile"] != "concurrency":
             record["summary"] = base.summarize(record["trials"])
 

@@ -201,7 +201,7 @@ class TestLanguageHandlerFactory:
         assert handler1.name == handler2.name
         assert handler1.file_extension == handler2.file_extension
 
-    def test_factory_state_isolation(self) -> None:
+    def test_factory_state_isolation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test that factory maintains proper state isolation."""
         # Get initial state
         initial_handlers = LanguageHandlerFactory._handlers.copy()
@@ -237,15 +237,15 @@ class TestLanguageHandlerFactory:
             def get_inline_comment_patterns() -> str:
                 return r"//.*$"
 
-        LanguageHandlerFactory.register_handler("temp", TempHandler)
+        # Register on a copy, so that leaving the block restores the initial state
+        with monkeypatch.context() as patched:
+            patched.setattr(LanguageHandlerFactory, "_handlers", initial_handlers)
+            LanguageHandlerFactory.register_handler("temp", TempHandler)
 
-        # Verify registration worked
-        assert "temp" in LanguageHandlerFactory.get_supported_languages()
-        handler = LanguageHandlerFactory.create_handler("temp")
-        assert isinstance(handler, TempHandler)
-
-        # Clean up by restoring initial state
-        LanguageHandlerFactory._handlers = initial_handlers
+            # Verify registration worked
+            assert "temp" in LanguageHandlerFactory.get_supported_languages()
+            handler = LanguageHandlerFactory.create_handler("temp")
+            assert isinstance(handler, TempHandler)
 
         # Verify cleanup worked
         current_languages = set(LanguageHandlerFactory.get_supported_languages())

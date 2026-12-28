@@ -128,8 +128,9 @@ def test_paired_comparison_reports_overlap_and_excludes_failed_rounds() -> None:
     assert comparison["n_pairs"] == 2
     assert comparison["unmatched_rounds"] == 1
     assert comparison["ci95_includes_one"] is True
+    duplicates = [trial(0, [1]), trial(0, [2])]
     with pytest.raises(ValueError, match="Duplicate passed trial"):
-        stats.trial_medians_by_round([trial(0, [1]), trial(0, [2])])
+        stats.trial_medians_by_round(duplicates)
 
 
 def test_nonpositive_pairs_and_missing_rounds_cannot_produce_invalid_ratios() -> None:
@@ -223,5 +224,6 @@ def test_invalid_resampling_count_is_rejected() -> None:
     """Reject invalid settings before writing partially meaningful output."""
     with pytest.raises(ValueError, match="must be positive"):
         stats.bootstrap_interval([1, 2], resamples=0)
+    source = document({})
     with pytest.raises(ValueError, match="must be positive"):
-        stats.summarize_document(document({}), resamples=0)
+        stats.summarize_document(source, resamples=0)
