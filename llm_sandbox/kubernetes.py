@@ -723,8 +723,8 @@ class SandboxKubernetesSession(BaseSession):
         if self.verbose:
             self.logger.info("Copying %s to %s", src, dest)
 
-        bits, stat = self.container_api.copy_from_container(self.container, src, container_name=self.container_name)
-        if stat.get("size", 0) == 0:
+        bits, _ = self.container_api.copy_from_container(self.container, src, container_name=self.container_name)
+        if not bits:
             msg = f"File {src} not found in container"
             raise FileNotFoundError(msg)
 

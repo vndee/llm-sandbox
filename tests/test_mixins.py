@@ -233,6 +233,19 @@ class TestFileOperationsMixin:
         with pytest.raises(FileNotFoundError):
             self.mixin.copy_from_runtime("/src", "/dest")
 
+    def test_copy_from_runtime_empty_file(self, tmp_path: Path) -> None:
+        """Test that copy_from_runtime copies a file without content."""
+        tar_buffer = io.BytesIO()
+        with tarfile.open(fileobj=tar_buffer, mode="w") as tar:
+            tar.addfile(tarfile.TarInfo(name="stderr.log"))
+
+        self.mixin.container_api.copy_from_container.return_value = (tar_buffer.getvalue(), {"size": 0})  # type: ignore[attr-defined]
+        dest = tmp_path / "stderr.log"
+
+        self.mixin.copy_from_runtime("/sandbox/stderr.log", str(dest))
+
+        assert dest.read_bytes() == b""
+
     @patch.object(FileOperationsMixin, "_extract_archive_safely")
     def test_copy_from_runtime_success(self, mock_extract: Mock) -> None:
         """Test successful copy_from_runtime."""
