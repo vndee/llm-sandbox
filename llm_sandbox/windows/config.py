@@ -28,7 +28,6 @@ def windows_policy_path(value: str) -> str:
         if (
             any(character < " " or character in '<>:"|?*' for character in part)
             or part.endswith((".", " "))
-            or PureWindowsPath(part).is_reserved()
             or stem in {"con", "prn", "aux", "nul", "conin$", "conout$", "clock$"}
             or re.fullmatch(r"(?:com|lpt)[1-9¹²³]", stem) is not None
         ):
