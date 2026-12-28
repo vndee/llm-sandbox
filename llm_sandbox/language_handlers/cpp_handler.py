@@ -62,10 +62,10 @@ class CppHandler(AbstractLanguageHandler):
         if runtime_context and runtime_context.workdir:
             # Use dynamic workdir from runtime context
             workdir = runtime_context.workdir
-            return f"apt-get install {library} -o Dir::Cache={workdir}/apt-cache"
+            return f"apt-get install -y {library} -o Dir::Cache={workdir}/apt-cache"
 
         # Fall back to /tmp for backwards compatibility
-        return f"apt-get install {library}"
+        return f"apt-get install -y {library}"
 
     def run_with_artifacts(
         self,
