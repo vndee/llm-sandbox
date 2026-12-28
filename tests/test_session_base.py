@@ -13,6 +13,7 @@ from llm_sandbox.core.mixins import ContainerAPI
 from llm_sandbox.core.session_base import BaseSession
 from llm_sandbox.data import ConsoleOutput
 from llm_sandbox.exceptions import (
+    CommandFailedError,
     LanguageHandlerNotInitializedError,
     LibraryInstallationNotSupportedError,
     NotOpenSessionError,
@@ -359,6 +360,21 @@ class TestBaseSessionLibraryInstallation:
             ("pip install pandas", self.session.config.workdir),
         ]
         mock_execute_commands.assert_called_once_with(expected_commands)
+
+    def test_install_reports_a_failed_command(self) -> None:
+        """Test that install raises the output of the package manager when it fails."""
+        with (
+            patch.object(
+                self.session,
+                "execute_command",
+                side_effect=[
+                    ConsoleOutput(exit_code=0),
+                    ConsoleOutput(exit_code=1, stderr="ERROR: No matching distribution found for pandsa"),
+                ],
+            ),
+            pytest.raises(CommandFailedError, match="No matching distribution found for pandsa"),
+        ):
+            self.session.install(["numpy", "pandsa", "requests"])
 
 
 class TestBaseSessionCommandExecution:
@@ -812,6 +828,28 @@ class TestBaseSessionContextManager:
                 mock_open.assert_called_once()
 
             mock_close.assert_called_once()
+
+    def test_context_manager_closes_after_failed_open(self) -> None:
+        """Test that a session is closed when opening it fails."""
+        with (
+            patch.object(self.session, "open", side_effect=CommandFailedError("install pandsa", 1, "not found")),
+            patch.object(self.session, "close") as mock_close,
+            pytest.raises(CommandFailedError),
+            self.session,
+        ):
+            pytest.fail("The block must not run")
+
+        mock_close.assert_called_once_with()
+
+    def test_context_manager_keeps_open_error_if_close_fails(self) -> None:
+        """Test that an error in the cleanup does not replace the error of open()."""
+        with (
+            patch.object(self.session, "open", side_effect=CommandFailedError("install pandsa", 1, "not found")),
+            patch.object(self.session, "close", side_effect=RuntimeError("container is gone")),
+            pytest.raises(CommandFailedError, match="install pandsa"),
+            self.session,
+        ):
+            pytest.fail("The block must not run")
 
     def test_context_manager_exception(self) -> None:
         """Test context manager when exception occurs."""

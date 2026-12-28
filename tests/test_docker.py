@@ -18,6 +18,7 @@ from llm_sandbox.data import ConsoleOutput
 from llm_sandbox.docker import DockerContainerAPI, SandboxDockerSession
 from llm_sandbox.exceptions import (
     CommandEmptyError,
+    CommandFailedError,
     ContainerError,
     ImagePullError,
     NotOpenSessionError,
@@ -303,6 +304,34 @@ class TestSandboxDockerSessionClose:
 
         session.close()
 
+        mock_container.commit.assert_called_once_with(repository="test", tag="latest")
+
+    @patch("llm_sandbox.docker.docker.from_env")
+    @patch("llm_sandbox.language_handlers.factory.LanguageHandlerFactory.create_handler")
+    def test_failed_open_removes_container_without_commit(
+        self, mock_create_handler: MagicMock, mock_docker_from_env: MagicMock
+    ) -> None:
+        """Test that only a container whose setup finished is committed."""
+        mock_create_handler.return_value = MagicMock()
+        mock_client = mock_docker_from_env.return_value
+        mock_client.images.get.return_value = MagicMock(tags=["test:latest"])
+        mock_container = mock_client.containers.create.return_value
+        session = SandboxDockerSession(image="test:latest", commit_container=True, keep_template=True)
+        error = CommandFailedError("install pandsa", 1, "not found")
+
+        with patch.object(session, "environment_setup", side_effect=error):
+            with pytest.raises(CommandFailedError), session:
+                pytest.fail("The block must not run")
+            # the container pool and the interactive session call open() and close() themselves
+            with pytest.raises(CommandFailedError):
+                session.open()
+            session.close()
+
+        mock_container.commit.assert_not_called()
+        assert mock_container.remove.call_count == 2
+
+        with patch.object(session, "environment_setup"), session:
+            pass
         mock_container.commit.assert_called_once_with(repository="test", tag="latest")
 
     @patch("llm_sandbox.docker.docker.from_env")

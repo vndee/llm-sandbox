@@ -14,6 +14,7 @@ from llm_sandbox.core.config import SessionConfig
 from llm_sandbox.core.mixins import CommandExecutionMixin, ContainerAPI, FileOperationsMixin, TimeoutMixin
 from llm_sandbox.data import ConsoleOutput, StreamCallback
 from llm_sandbox.exceptions import (
+    CommandFailedError,
     LanguageHandlerNotInitializedError,
     LibraryInstallationNotSupportedError,
     NotOpenSessionError,
@@ -292,7 +293,10 @@ class BaseSession(
             )
             for library in libraries
         ]
-        self.execute_commands(library_installation_commands)
+        output = self.execute_commands(library_installation_commands)
+        if output.exit_code:
+            msg = f"install {' '.join(libraries)}"
+            raise CommandFailedError(msg, output.exit_code, output.stderr or output.stdout)
 
     def execute_commands(
         self,
@@ -584,14 +588,29 @@ class BaseSession(
 
         This allows the session to be used with the `with` statement, ensuring
         that `open()` is called at the beginning of the block and `close()` is called
-        at the end, even if errors occur.
+        at the end, even if errors occur. If `open()` fails, the session is closed
+        before the error is raised, because `__exit__` does not run in that case.
 
         Returns:
             Session: The current session instance.
 
         """
-        self.open()
+        try:
+            self.open()
+        except BaseException:
+            self._close_after_failed_open()
+            raise
         return self
+
+    def _close_after_failed_open(self) -> None:
+        r"""Release what `open()` created before it failed.
+
+        An error during the cleanup is only logged, so that the caller gets the error of `open()`.
+        """
+        try:
+            self.close()
+        except Exception:
+            self.logger.exception("Failed to close the session after an error in open()")
 
     def __exit__(
         self,
