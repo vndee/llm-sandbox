@@ -25,6 +25,8 @@ DOI = "https://doi.org/10.5281/zenodo.21760525"
 
 [project.scripts]
 llm-sandbox-mcp = "llm_sandbox.mcp_server.server:main"
+# MCP registry clients run the package name as a command.
+llm-sandbox = "llm_sandbox.mcp_server.server:main"
 
 [project.optional-dependencies]
 docker = ["docker>=7.1.0"]
