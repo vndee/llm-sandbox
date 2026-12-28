@@ -155,7 +155,7 @@ print(f"R² score: {r2:.4f}")
 LLM Sandbox automatically creates a virtual environment for Python:
 
 ```python
-# Virtual environment is at /tmp/venv
+# Virtual environment is at <workdir>/.sandbox-venv, /sandbox/.sandbox-venv by default
 with SandboxSession(lang="python") as session:
     result = session.run("""
 import sys
