@@ -202,7 +202,7 @@ class TestCppHandler:
 
         command = handler.get_library_installation_command("libboost-dev")
 
-        assert command == "apt-get install libboost-dev"
+        assert command == "apt-get install -y libboost-dev"
 
     def test_standard_library_headers(self) -> None:
         """Test standard library header imports."""

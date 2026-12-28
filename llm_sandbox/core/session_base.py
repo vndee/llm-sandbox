@@ -48,6 +48,8 @@ PYTHON_LINK_IMAGE_VENV_CODE = (
 GO_CREATE_MODULE_COMMAND = "go mod init sandbox"
 GO_TIDY_MODULE_COMMAND = "go mod tidy"
 
+APT_LISTS_DIR = "/var/lib/apt/lists"
+
 
 class BaseSession(
     ABC,
@@ -303,10 +305,20 @@ class BaseSession(
             )
             for library in libraries
         ]
+        if self.language_handler.name == SupportedLanguage.CPP:
+            library_installation_commands.insert(0, (self._apt_preparation_command(), self.config.workdir))
         output = self.execute_commands(library_installation_commands)
         if output.exit_code:
             msg = f"install {' '.join(libraries)}"
             raise CommandFailedError(msg, output.exit_code, output.stderr or output.stdout)
+
+    def _apt_preparation_command(self) -> str:
+        """Return a command that creates apt's cache directory and fetches package lists if the image has none."""
+        cache_dir = shlex.quote(f"{self.config.workdir}/apt-cache/archives/partial")
+        has_lists = f"ls {APT_LISTS_DIR}/*_Packages* >/dev/null 2>&1"
+        # apt-get update exits with 0 even if every download failed, so check for the lists again.
+        script = f"mkdir -p {cache_dir} && {{ {has_lists} || {{ apt-get update && {has_lists}; }}; }}"
+        return f"sh -c {shlex.quote(script)}"
 
     def execute_commands(
         self,
