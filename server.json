@@ -3,7 +3,7 @@
   "name": "io.github.vndee/llm-sandbox",
   "title": "LLM Sandbox",
   "description": "Securely run LLM-generated code in isolated containers across 7 languages and 3 container backends.",
-  "version": "0.3.43",
+  "version": "0.3.47",
   "repository": {
     "url": "https://github.com/vndee/llm-sandbox",
     "source": "github"
@@ -14,7 +14,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "llm-sandbox",
-      "version": "0.3.43",
+      "version": "0.3.47",
       "transport": {
         "type": "stdio"
       },
@@ -59,7 +59,7 @@
         {
           "name": "COMMIT_CONTAINER",
           "description": "Commit the container after a run so installed libraries persist between sessions.",
-          "default": "true",
+          "default": "false",
           "isRequired": false
         },
         {

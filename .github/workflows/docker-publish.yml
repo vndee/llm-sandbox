@@ -24,6 +24,8 @@ jobs:
       packages: write
 
     strategy:
+      # Each image is independent: one broken build must not cancel the others.
+      fail-fast: false
       matrix:
         include:
           - dockerfile: dockers/python311.Dockerfile
