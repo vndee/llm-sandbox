@@ -12,7 +12,6 @@
   "packages": [
     {
       "registryType": "pypi",
-      "registryBaseUrl": "https://pypi.org",
       "identifier": "llm-sandbox",
       "version": "0.3.47",
       "transport": {
@@ -22,7 +21,7 @@
       "runtimeArguments": [
         {
           "type": "named",
-          "name": "--from",
+          "name": "--with",
           "value": "llm-sandbox[mcp-docker]",
           "description": "Install the MCP server extra. The base llm-sandbox package intentionally ships no container or MCP dependencies, so the extra is required for the server to start.",
           "isRequired": true
