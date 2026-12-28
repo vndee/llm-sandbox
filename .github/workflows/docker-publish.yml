@@ -40,6 +40,12 @@ jobs:
             image: sandbox-go-123-bullseye
           - dockerfile: dockers/ruby302.Dockerfile
             image: sandbox-ruby-302-bullseye
+          - dockerfile: dockers/python311-bookworm.Dockerfile
+            image: sandbox-python-311-bookworm
+          - dockerfile: dockers/node22-bookworm.Dockerfile
+            image: sandbox-node-22-bookworm
+          - dockerfile: dockers/go123-bookworm.Dockerfile
+            image: sandbox-go-123-bookworm
 
     steps:
       - uses: actions/checkout@v4
