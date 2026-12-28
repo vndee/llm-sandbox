@@ -198,7 +198,7 @@ RUN pip install --cache-dir /tmp/pip_cache numpy pandas
 **Python** requires the virtual environment fix to access pre-installed packages:
 
 ```dockerfile
-FROM python:3.11-bullseye
+FROM python:3.11-bookworm
 
 RUN apt-get update && apt-get install -y \
     build-essential \

@@ -475,6 +475,28 @@ with SandboxSession(lang="python") as session:
     pass
 ```
 
+#### Using Debian 12 (Bookworm) Images
+
+The default images are built on Debian 11 (Bullseye), which no longer receives security updates.
+Images on Debian 12 are published under separate names and are opt-in:
+
+| Language | Image | Toolchain |
+|----------|-------|-----------|
+| Python | `ghcr.io/vndee/sandbox-python-311-bookworm` | Python 3.11 |
+| JavaScript | `ghcr.io/vndee/sandbox-node-22-bookworm` | Node.js 22 |
+| Go | `ghcr.io/vndee/sandbox-go-123-bookworm` | Go 1.23.4 |
+
+```python
+with SandboxSession(
+    lang="python",
+    image="ghcr.io/vndee/sandbox-python-311-bookworm"
+) as session:
+    pass
+```
+
+There is no Debian 12 image for C++ (GCC 11), Java 11 or Ruby 3.0, because no suitable official base image exists.
+The Bullseye images keep their names and remain the defaults.
+
 #### Using Custom Images
 
 ```python
