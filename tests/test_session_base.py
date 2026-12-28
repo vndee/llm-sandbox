@@ -2,6 +2,11 @@
 """Test cases for the new architecture BaseSession."""
 
 import logging
+import shlex
+import subprocess
+import sys
+import venv
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, Mock, call, patch
 
@@ -724,6 +729,81 @@ class TestBaseSessionSkipEnvironmentSetup:
             commands = call_args[0][0]
             assert any("python " in cmd if isinstance(cmd, str) else "python " in cmd[0] for cmd in commands)
             assert not any(".sandbox-venv" in (cmd if isinstance(cmd, str) else cmd[0]) for cmd in commands)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Sandbox containers use the POSIX virtual environment layout")
+class TestPythonImageLibraries:
+    """Libraries an image preinstalls in /tmp/venv stay importable from the session environment."""
+
+    @staticmethod
+    def _site_packages(env_dir: Path) -> Path:
+        return env_dir / "lib" / f"python{sys.version_info[0]}.{sys.version_info[1]}" / "site-packages"
+
+    @classmethod
+    def _add_module(cls, env_dir: Path, name: str, value: str) -> None:
+        cls._site_packages(env_dir).mkdir(parents=True, exist_ok=True)
+        (cls._site_packages(env_dir) / f"{name}.py").write_text(f"VALUE = {value!r}\n")
+
+    @staticmethod
+    def _set_up(workdir: Path, image_env: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """Run environment_setup() against a real virtual environment and return its commands."""
+        monkeypatch.setattr("llm_sandbox.core.session_base.PYTHON_VENV_DIR", str(image_env))
+        session = MockBaseSession(SessionConfig(lang=SupportedLanguage.PYTHON, workdir=str(workdir)))
+        issued: list[str] = []
+
+        def execute(command: str, **_: Any) -> ConsoleOutput:
+            issued.append(command)
+            argv = shlex.split(command)
+            if argv[1:3] == ["-m", "venv"]:
+                venv.create(argv[-1], system_site_packages=True, with_pip=False)
+            elif Path(argv[0]).name == "python":
+                result = subprocess.run(argv, capture_output=True, text=True, check=False)  # noqa: S603
+                return ConsoleOutput(exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr)
+            return ConsoleOutput(exit_code=0)
+
+        with patch.object(session, "execute_command", side_effect=execute), patch.object(session, "_ensure_ownership"):
+            session.environment_setup()
+        return issued
+
+    @staticmethod
+    def _python(workdir: Path, code: str) -> str:
+        result = subprocess.run(  # noqa: S603
+            [str(workdir / ".sandbox-venv/bin/python"), "-c", code], capture_output=True, text=True, check=True
+        )
+        return result.stdout.strip()
+
+    def test_image_libraries_are_importable(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A library in the image environment can be imported by session code."""
+        image_env, workdir = tmp_path / "image venv", tmp_path / "work"
+        self._add_module(image_env, "preinstalled_lib", "image")
+
+        self._set_up(workdir, image_env, monkeypatch)
+
+        assert self._python(workdir, "import preinstalled_lib; print(preinstalled_lib.VALUE)") == "image"
+
+    def test_session_libraries_take_precedence(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A library installed by the session wins over the image's copy."""
+        image_env, workdir = tmp_path / "image", tmp_path / "work"
+        self._add_module(image_env, "shared_lib", "image")
+
+        self._set_up(workdir, image_env, monkeypatch)
+        self._add_module(workdir / ".sandbox-venv", "shared_lib", "session")
+
+        assert self._python(workdir, "import shared_lib; print(shared_lib.VALUE)") == "session"
+
+    @pytest.mark.parametrize("other_version", [False, True])
+    def test_other_images_are_unchanged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other_version: bool
+    ) -> None:
+        """Nothing is linked without an image environment for the same Python version."""
+        image_env, workdir = tmp_path / "image", tmp_path / "work"
+        if other_version:
+            (image_env / "lib/python2.7/site-packages").mkdir(parents=True)
+
+        self._set_up(workdir, image_env, monkeypatch)
+
+        assert list(self._site_packages(workdir / ".sandbox-venv").glob("*.pth")) == []
+        assert str(image_env) not in self._python(workdir, "import sys; print(sys.path)")
 
 
 class TestBaseSessionCodeExecution:

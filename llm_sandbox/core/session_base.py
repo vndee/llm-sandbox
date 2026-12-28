@@ -1,5 +1,6 @@
 import logging
 import re
+import shlex
 import tempfile
 import threading
 import time
@@ -28,12 +29,21 @@ from llm_sandbox.security import SecurityIssueSeverity, SecurityPattern
 PYTHON_VENV_DIR_NAME = ".sandbox-venv"
 PYTHON_PIP_CACHE_DIR_NAME = ".sandbox-pip-cache"
 
-# Backwards-compatible constants for existing tests and consumers.
+# Published Python images preinstall their libraries in this environment.
 PYTHON_VENV_DIR = "/tmp/venv"
 PYTHON_PIP_CACHE_DIR = "/tmp/pip_cache"
 PYTHON_CREATE_VENV_COMMAND = f"python -m venv --system-site-packages {PYTHON_VENV_DIR}"
 PYTHON_CREATE_PIP_CACHE_COMMAND = f"mkdir -p {PYTHON_PIP_CACHE_DIR}"
 PYTHON_UPGRADE_PIP_COMMAND = f"{PYTHON_VENV_DIR}/bin/pip install --upgrade pip --cache-dir {PYTHON_PIP_CACHE_DIR}"
+
+# Run by the session's Python with the image environment as argument. The .pth file puts the image's
+# libraries after the session's own ones. An image without an environment for this Python is left alone.
+PYTHON_LINK_IMAGE_VENV_CODE = (
+    "import os, sys, sysconfig; "
+    'src = "%s/lib/python%d.%d/site-packages" % (sys.argv[1], *sys.version_info[:2]); '
+    'pth = os.path.join(sysconfig.get_path("purelib"), "llm_sandbox_image.pth"); '
+    'os.path.isdir(src) and open(pth, "w").write("import site; site.addsitedir(%r)" % src)'
+)
 
 GO_CREATE_MODULE_COMMAND = "go mod init sandbox"
 GO_TIDY_MODULE_COMMAND = "go mod tidy"
@@ -367,7 +377,8 @@ class BaseSession(
         for the selected programming language. This may include creating virtual environments,
         initializing package managers, setting up cache directories, etc.
 
-        For Python, it creates a venv and pip cache directory, then upgrades pip.
+        For Python, it creates a venv and pip cache directory, links libraries preinstalled in the
+        image's /tmp/venv, then upgrades pip.
         For Go, it initializes a Go module.
         We will support other languages in the future.
 
@@ -420,6 +431,7 @@ class BaseSession(
                 ])
 
                 self._ensure_ownership([venv_dir, pip_cache_dir])
+                self._link_image_python_libraries()
 
                 # Now upgrade pip with proper ownership and cache
                 self.execute_commands([
@@ -439,6 +451,15 @@ class BaseSession(
         if self._initial_libraries:
             self._log(f"Installing pre-configured libraries: {self._initial_libraries}", "info")
             self.install(self._initial_libraries)
+
+    def _link_image_python_libraries(self) -> None:
+        """Make libraries preinstalled in the image's virtual environment importable in the session's one."""
+        code = shlex.quote(PYTHON_LINK_IMAGE_VENV_CODE)
+        output = self.execute_commands([
+            (f"{self.python_executable_path} -c {code} {shlex.quote(PYTHON_VENV_DIR)}", None),
+        ])
+        if output.exit_code:
+            self._log(f"Could not link the image's Python libraries: {output.stderr or output.stdout}", "warning")
 
     def run(
         self,

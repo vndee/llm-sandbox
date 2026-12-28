@@ -97,10 +97,14 @@ RUN mkdir -p /tmp/sandbox_output /tmp/sandbox_plots
 For **Python only**, LLM Sandbox creates a virtual environment using the `--system-site-packages` flag:
 
 ```bash
-python -m venv --system-site-packages /tmp/venv
+python -m venv --system-site-packages /sandbox/.sandbox-venv
 ```
 
 This allows the virtual environment to access packages installed in the system Python (including those in your custom image).
+
+The published Python images install their libraries in `/tmp/venv` instead. If your image has a virtual environment there
+for the same Python version, its packages are importable too. Libraries installed by the session take precedence. This does
+not apply when `skip_environment_setup=True`, or when a volume is mounted over `/tmp` and hides the environment.
 
 **Other Languages**: Languages like Go, R, Java, C++, etc. don't use virtual environments, so pre-installed libraries in custom images are automatically accessible without any special configuration.
 

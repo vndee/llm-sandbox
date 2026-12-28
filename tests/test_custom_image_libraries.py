@@ -56,6 +56,7 @@ class TestCustomImageLibraries:
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # mkdir
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # venv creation
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # pip cache
+                ConsoleOutput(exit_code=0, stdout="", stderr=""),  # image library link
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # pip upgrade
                 ConsoleOutput(exit_code=0, stdout='{"a":[1,2,3],"b":[4,5,6]}', stderr=""),  # code execution
             ]
@@ -123,6 +124,7 @@ print(df.to_json())
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # mkdir
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # venv creation
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # pip cache
+                ConsoleOutput(exit_code=0, stdout="", stderr=""),  # image library link
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # pip upgrade
                 ConsoleOutput(exit_code=0, stdout="3", stderr=""),  # code execution
             ]
@@ -190,6 +192,7 @@ print(len(arr))
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # mkdir
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # venv creation
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # pip cache
+                ConsoleOutput(exit_code=0, stdout="", stderr=""),  # image library link
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # pip upgrade
                 ConsoleOutput(exit_code=0, stdout="", stderr=""),  # library installation
                 ConsoleOutput(exit_code=0, stdout="2.28.1", stderr=""),  # code execution
