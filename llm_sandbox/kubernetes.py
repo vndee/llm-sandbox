@@ -1,3 +1,4 @@
+import base64
 import io
 import logging
 import shlex
@@ -9,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from kubernetes import client as k8s_client
+from kubernetes import config as k8s_config
 from kubernetes.client import CoreV1Api
 from kubernetes.client.exceptions import ApiException
 from kubernetes.stream import stream
@@ -307,8 +309,6 @@ class KubernetesContainerAPI:
             return b"", {"size": 0}
 
         try:
-            import base64
-
             tar_data = base64.b64decode(stdout_output.strip())
         except Exception:  # noqa: BLE001
             return b"", {"size": 0}
@@ -394,8 +394,6 @@ class SandboxKubernetesSession(BaseSession):
 
         if not client:
             self._log("Using local Kubernetes context since client is not provided.")
-            from kubernetes import config as k8s_config
-
             k8s_config.load_kube_config()
             self.client = CoreV1Api()
         else:

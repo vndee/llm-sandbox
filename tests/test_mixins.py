@@ -298,8 +298,9 @@ class TestFileOperationsMixin:
             info2.size = 0
             tar.addfile(info2, io.BytesIO(b""))
 
+        data = tar_buffer.getvalue()
         with pytest.raises(FileNotFoundError, match="No safe content found"):
-            self.mixin._extract_archive_safely(tar_buffer.getvalue(), "/dest")
+            self.mixin._extract_archive_safely(data, "/dest")
 
     def test_extract_archive_safely_symlinks(self) -> None:
         """Test that symlinks are filtered out."""
@@ -310,8 +311,9 @@ class TestFileOperationsMixin:
             info.type = tarfile.SYMTYPE
             tar.addfile(info)
 
+        data = tar_buffer.getvalue()
         with pytest.raises(FileNotFoundError, match="No safe content found"):
-            self.mixin._extract_archive_safely(tar_buffer.getvalue(), "/dest")
+            self.mixin._extract_archive_safely(data, "/dest")
 
 
 class TestPathTraversalValidation:

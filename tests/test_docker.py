@@ -1048,8 +1048,9 @@ class TestSandboxDockerSessionEdgeCases:
             msg = "Timeout occurred while processing output"
             raise SandboxTimeoutError(msg, 10)
 
+        output = mock_output_generator()
         with pytest.raises(SandboxTimeoutError):
-            session._process_stream_output(mock_output_generator())
+            session._process_stream_output(output)
 
     @patch("llm_sandbox.docker.docker.from_env")
     @patch("llm_sandbox.language_handlers.factory.LanguageHandlerFactory.create_handler")

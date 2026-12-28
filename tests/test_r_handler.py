@@ -1,5 +1,4 @@
 import logging
-import os
 import re
 from unittest.mock import MagicMock, patch
 
@@ -471,48 +470,25 @@ class TestRHandler:
 
         assert result is None
 
-    def test_get_r_repo_default(self) -> None:
+    def test_get_r_repo_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test _get_r_repo returns default when R_REPO is not set."""
-        # Ensure R_REPO is not set
-        old_value = os.environ.pop("R_REPO", None)
-        try:
-            repo_url = _get_r_repo()
-            assert repo_url == "https://cran.rstudio.com/"
-        finally:
-            # Restore old value if it existed
-            if old_value is not None:
-                os.environ["R_REPO"] = old_value
+        monkeypatch.delenv("R_REPO", raising=False)
 
-    def test_get_r_repo_custom(self) -> None:
+        assert _get_r_repo() == "https://cran.rstudio.com/"
+
+    def test_get_r_repo_custom(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test _get_r_repo returns custom repo when R_REPO is set."""
-        # Set custom R_REPO
-        old_value = os.environ.get("R_REPO")
         custom_repo = "https://internal.cran.example.com/"
-        os.environ["R_REPO"] = custom_repo
-        try:
-            repo_url = _get_r_repo()
-            assert repo_url == custom_repo
-        finally:
-            # Restore old value
-            if old_value is not None:
-                os.environ["R_REPO"] = old_value
-            else:
-                os.environ.pop("R_REPO", None)
+        monkeypatch.setenv("R_REPO", custom_repo)
 
-    def test_get_library_installation_command_with_custom_repo(self) -> None:
+        assert _get_r_repo() == custom_repo
+
+    def test_get_library_installation_command_with_custom_repo(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test get_library_installation_command uses custom R_REPO when set."""
         handler = RHandler()
-
-        # Set custom R_REPO
-        old_value = os.environ.get("R_REPO")
         custom_repo = "https://internal.cran.example.com/"
-        os.environ["R_REPO"] = custom_repo
-        try:
-            command = handler.get_library_installation_command("ggplot2")
-            assert command == f"R -e \"install.packages('ggplot2', repos='{custom_repo}')\""
-        finally:
-            # Restore old value
-            if old_value is not None:
-                os.environ["R_REPO"] = old_value
-            else:
-                os.environ.pop("R_REPO", None)
+        monkeypatch.setenv("R_REPO", custom_repo)
+
+        command = handler.get_library_installation_command("ggplot2")
+
+        assert command == f"R -e \"install.packages('ggplot2', repos='{custom_repo}')\""

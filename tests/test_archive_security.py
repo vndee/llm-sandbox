@@ -73,9 +73,10 @@ def test_rejects_special_members_before_writing(
     member = tarfile.TarInfo("special")
     member.type = member_type
     dest = tmp_path / "results"
+    data = archive(regular_file(), member)
 
     with pytest.raises(SecurityError, match="Unsupported archive member type"):
-        session._extract_archive_safely(archive(regular_file(), member), str(dest))
+        session._extract_archive_safely(data, str(dest))
 
     assert not dest.exists()
 
@@ -104,9 +105,10 @@ def test_missing_data_filter_fails_before_writing(
     """Old Python builds cannot silently fall back to fully trusted extraction."""
     monkeypatch.delattr(tarfile, "data_filter")
     dest = tmp_path / "new" / "result.txt"
+    data = archive(regular_file())
 
     with pytest.raises(SecurityError, match=r"Python.*data filter"):
-        session._extract_archive_safely(archive(regular_file()), str(dest))
+        session._extract_archive_safely(data, str(dest))
 
     assert not dest.parent.exists()
 
@@ -131,16 +133,21 @@ def test_links_remain_excluded(session: FileOperationsMixin, tmp_path: Path, mem
     link = tarfile.TarInfo("link")
     link.type = member_type
     link.linkname = "result.txt"
+    data = archive(link)
+    dest = tmp_path / "results"
 
     with pytest.raises(FileNotFoundError, match="No safe content"):
-        session._extract_archive_safely(archive(link), str(tmp_path / "results"))
+        session._extract_archive_safely(data, str(dest))
 
 
 @pytest.mark.parametrize("name", ["/absolute", "../escape", "output/../../escape"])
 def test_unsafe_paths_remain_excluded(session: FileOperationsMixin, tmp_path: Path, name: str) -> None:
     """Existing absolute-path and traversal protections remain in force."""
+    data = archive(regular_file(name))
+    dest = tmp_path / "results"
+
     with pytest.raises(FileNotFoundError, match="No safe content"):
-        session._extract_archive_safely(archive(regular_file(name)), str(tmp_path / "results"))
+        session._extract_archive_safely(data, str(dest))
 
 
 def test_existing_destination_symlink_cannot_escape(session: FileOperationsMixin, tmp_path: Path) -> None:
@@ -150,8 +157,9 @@ def test_existing_destination_symlink_cannot_escape(session: FileOperationsMixin
     dest = tmp_path / "results" / "result.txt"
     dest.parent.mkdir()
     dest.symlink_to(outside)
+    data = archive(regular_file())
 
     with pytest.raises(SecurityError):
-        session._extract_archive_safely(archive(regular_file()), str(dest))
+        session._extract_archive_safely(data, str(dest))
 
     assert outside.read_text() == "unchanged"

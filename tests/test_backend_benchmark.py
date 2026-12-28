@@ -75,6 +75,10 @@ def definition(platforms: tuple[str, ...] = ()) -> SimpleNamespace:
 class TestBenchmark:
     """Verify error exclusion, lifecycle cleanup and independent correctness checks."""
 
+    @pytest.mark.parametrize(("passed", "expected"), [(3, "passed"), (2, "partial"), (0, "failed")])
+    def test_completion_status_separates_partial_and_failed_runs(self, passed: int, expected: str) -> None:
+        assert benchmark.completion_status(passed, 3) == expected
+
     def test_summary_excludes_failed_trials_and_invalid_samples(self) -> None:
         trials = [
             {

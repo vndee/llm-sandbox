@@ -1,4 +1,6 @@
+import io
 import shlex
+import tarfile
 import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -10,7 +12,7 @@ from llm_sandbox.const import DefaultImage, EncodingErrorsType, SupportedLanguag
 from llm_sandbox.core.config import SessionConfig
 from llm_sandbox.core.session_base import BaseSession
 from llm_sandbox.data import StreamCallback
-from llm_sandbox.exceptions import ContainerError, ImagePullError, NotOpenSessionError
+from llm_sandbox.exceptions import ContainerError, ImagePullError, NotOpenSessionError, SandboxTimeoutError
 from llm_sandbox.security import SecurityPolicy
 
 if TYPE_CHECKING:
@@ -61,9 +63,6 @@ class DockerContainerAPI:
 
     def copy_to_container(self, container: Any, src: str, dest: str, **_kwargs: Any) -> None:
         """Copy file to Docker container."""
-        import io
-        import tarfile
-
         tar_stream = io.BytesIO()
         with tarfile.open(fileobj=tar_stream, mode="w") as tar:
             tar.add(src, arcname=Path(dest).name)
@@ -199,7 +198,7 @@ class SandboxDockerSession(BaseSession):
         mkdir_result = self.container_api.execute_command(self.container, f"mkdir -p {shlex.quote(path)}")
         if mkdir_result[0] != 0:
             stdout_output, stderr_output = self._process_non_stream_output(mkdir_result[1])
-            error_msg = stderr_output if stderr_output else stdout_output
+            error_msg = stderr_output or stdout_output
             self._log(f"Failed to create directory {path}: {error_msg}", "error")
 
     def _ensure_ownership(self, paths: list[str]) -> None:
@@ -276,8 +275,6 @@ class SandboxDockerSession(BaseSession):
                     if on_stderr:
                         on_stderr(decoded)
         except Exception as e:
-            from llm_sandbox.exceptions import SandboxTimeoutError
-
             if isinstance(e, SandboxTimeoutError):
                 raise
 

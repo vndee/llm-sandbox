@@ -144,8 +144,9 @@ class TestExpandedWorkloads:
         output.stdout = json.dumps(document)
         with pytest.raises(ValueError, match="invalid resource scope"):
             workloads.validate_instrumented_output(output, "expected")
+        wrong_type = resource_output(result=True)
         with pytest.raises(ValueError, match="result mismatch"):
-            workloads.validate_instrumented_output(resource_output(result=True), 1)
+            workloads.validate_instrumented_output(wrong_type, 1)
 
     @pytest.mark.parametrize("stdout", ["not json", "[]", "{}"])
     def test_resource_validator_rejects_malformed_document(self, stdout: str) -> None:
@@ -204,8 +205,9 @@ class TestExpandedWorkloads:
 
     @pytest.mark.parametrize("payload_bytes", [0, -1, True, 1.1])
     def test_transfer_rejects_invalid_sizes(self, tmp_path: Path, payload_bytes: int) -> None:
+        session = FakeSession()
         with pytest.raises(ValueError, match="positive integer"):
-            workloads.transfer_workload(FakeSession(), {"samples": []}, tmp_path, 0, 5, payload_bytes=payload_bytes)
+            workloads.transfer_workload(session, {"samples": []}, tmp_path, 0, 5, payload_bytes=payload_bytes)
 
     def test_trial_separates_warmups_and_always_closes(self) -> None:
         session = FakeSession()
