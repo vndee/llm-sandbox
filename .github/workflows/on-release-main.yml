@@ -137,6 +137,6 @@ jobs:
           git config --global user.email 'github-actions[bot]@users.noreply.github.com'
 
       - name: Deploy documentation
-        run: uv run mkdocs gh-deploy --force
+        run: uv run --no-sync mkdocs gh-deploy --force
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
