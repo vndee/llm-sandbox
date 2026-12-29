@@ -6,6 +6,7 @@ import io
 import shlex
 import tarfile
 import tempfile
+import threading
 from collections.abc import Generator
 from unittest.mock import MagicMock, Mock, patch
 
@@ -932,6 +933,25 @@ class TestDockerContainerAPI:
 
         assert result.exit_code == 4
         assert list(chunks) == []
+
+    def test_streamed_command_stops_polling_after_timeout(self) -> None:
+        """Test that a timed out command in an existing container is not polled after the session closed."""
+        mock_client = MagicMock()
+        mock_client.api.exec_start.side_effect = lambda *_args, **_kwargs: iter([(b"out", None)])
+        mock_client.api.exec_inspect.return_value = {"Running": True, "ExitCode": None}
+        session = SandboxDockerSession(client=mock_client, container_id="container-1")
+        session.container = MagicMock()
+        workers: list[threading.Thread] = []
+
+        def run() -> None:
+            workers.append(threading.current_thread())
+            session.execute_command("python app.py", on_stdout=Mock())
+
+        with pytest.raises(SandboxTimeoutError):
+            session._execute_with_timeout(run, timeout=0.1)
+
+        workers[0].join(timeout=5)
+        assert not workers[0].is_alive()
 
     def test_streaming_session_reports_failed_install(self) -> None:
         """Test that a failed library installation is not ignored by a streaming session."""

@@ -38,13 +38,23 @@ class StreamedOutput:
         """Iterate over the output chunks."""
         return self._chunks
 
-    def wait(self) -> int:
-        """Skip the output that was not read, wait for the command to end, and return its exit code."""
+    def wait(self, is_session_open: Callable[[], bool]) -> int:
+        """Skip the output that was not read, wait for the command to end, and return its exit code.
+
+        Args:
+            is_session_open: Tells whether the session still uses the container of this command.
+
+        Raises:
+            NotOpenSessionError: If the session was closed, for example after a timeout, before the command ended.
+
+        """
         for _ in self._chunks:
             pass
 
         # A command can close its output before it ends.
         while (state := self._inspect()).get("Running"):
+            if not is_session_open():
+                raise NotOpenSessionError
             time.sleep(EXIT_CODE_POLL_INTERVAL)
         return state.get("ExitCode") or 0
 
@@ -353,15 +363,16 @@ class CommandExecutionMixin:
         # When callbacks are provided, force streaming mode so chunks arrive incrementally.
         effective_stream = self.stream or (on_stdout is not None) or (on_stderr is not None)
 
+        container = self.container
         exit_code, output = self.container_api.execute_command(
-            self.container, command, workdir=workdir, stream=effective_stream
+            container, command, workdir=workdir, stream=effective_stream
         )
 
         stdout, stderr = self._process_output(output, effective_stream, on_stdout=on_stdout, on_stderr=on_stderr)
 
         # A streamed command is still running when execute_command returns, so its exit code comes last.
         if isinstance(output, StreamedOutput):
-            exit_code = output.wait()
+            exit_code = output.wait(lambda: self.container is container)
 
         if self.verbose:
             if stdout:
