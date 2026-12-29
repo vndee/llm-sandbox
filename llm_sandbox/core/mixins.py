@@ -3,7 +3,9 @@
 import io
 import tarfile
 import threading
+import time
 from abc import abstractmethod
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -15,6 +17,36 @@ from llm_sandbox.data import ConsoleOutput, StreamCallback
 from llm_sandbox.exceptions import CommandEmptyError, NotOpenSessionError, SandboxTimeoutError, SecurityError
 
 CLEANUP_THREAD_TIMEOUT = 0.1
+EXIT_CODE_POLL_INTERVAL = 0.05
+
+
+class StreamedOutput:
+    """Output of a command that may still be running, together with a way to get its exit code."""
+
+    def __init__(self, chunks: Iterator[Any], inspect: Callable[[], dict[str, Any]]) -> None:
+        """Initialize streamed output.
+
+        Args:
+            chunks: The output chunks, in the order the command writes them.
+            inspect: Returns the engine's current state of the command, with ``Running`` and ``ExitCode``.
+
+        """
+        self._chunks = chunks
+        self._inspect = inspect
+
+    def __iter__(self) -> Iterator[Any]:
+        """Iterate over the output chunks."""
+        return self._chunks
+
+    def wait(self) -> int:
+        """Skip the output that was not read, wait for the command to end, and return its exit code."""
+        for _ in self._chunks:
+            pass
+
+        # A command can close its output before it ends.
+        while (state := self._inspect()).get("Running"):
+            time.sleep(EXIT_CODE_POLL_INTERVAL)
+        return state.get("ExitCode") or 0
 
 
 @runtime_checkable
@@ -326,6 +358,10 @@ class CommandExecutionMixin:
         )
 
         stdout, stderr = self._process_output(output, effective_stream, on_stdout=on_stdout, on_stderr=on_stderr)
+
+        # A streamed command is still running when execute_command returns, so its exit code comes last.
+        if isinstance(output, StreamedOutput):
+            exit_code = output.wait()
 
         if self.verbose:
             if stdout:

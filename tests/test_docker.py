@@ -616,7 +616,8 @@ class TestSandboxDockerSessionCommands:
             (None, b"stderr chunk 1"),
             (b"stdout chunk 2", b"stderr chunk 2"),
         ]
-        mock_container.exec_run.return_value = Mock(exit_code=0, output=iter(mock_output))
+        session.client.api.exec_start.return_value = iter(mock_output)
+        session.client.api.exec_inspect.return_value = {"Running": False, "ExitCode": 0}
         session.container = mock_container
 
         result = session.execute_command("ls -l")
@@ -882,19 +883,66 @@ class TestDockerContainerAPI:
         mock_container = MagicMock()
         mock_container.exec_run.return_value = Mock(exit_code=1, output=(None, b"error"))
 
-        api = DockerContainerAPI(mock_client, stream=True)
+        api = DockerContainerAPI(mock_client, stream=False)
 
         exit_code, _ = api.execute_command(mock_container, "invalid-command")
 
         assert exit_code == 1
         mock_container.exec_run.assert_called_once_with(
             cmd="invalid-command",
-            stream=True,
+            stream=False,
             tty=False,
             stderr=True,
             stdout=True,
             demux=True,
         )
+
+    @pytest.mark.parametrize("exit_code", [0, 3])
+    def test_streamed_command_exit_code(self, exit_code: int) -> None:
+        """Test that a streamed command reports its exit code once its output was read."""
+        mock_client = MagicMock()
+        mock_client.api.exec_create.return_value = {"Id": "exec-1"}
+        mock_client.api.exec_start.return_value = iter([(b"out", None)])
+        # The command is still running when its output ends.
+        mock_client.api.exec_inspect.side_effect = [
+            {"Running": True, "ExitCode": None},
+            {"Running": False, "ExitCode": exit_code},
+        ]
+        session = SandboxDockerSession(client=mock_client, stream=True)
+        session.container = MagicMock(id="container-1")
+
+        result = session.execute_command("python app.py", workdir="/sandbox")
+
+        assert result.exit_code == exit_code
+        assert result.stdout == "out"
+        mock_client.api.exec_create.assert_called_once_with("container-1", "python app.py", workdir="/sandbox")
+        mock_client.api.exec_start.assert_called_once_with("exec-1", stream=True, demux=True)
+        mock_client.api.exec_inspect.assert_called_with("exec-1")
+
+    def test_streamed_command_waits_after_failing_callback(self) -> None:
+        """Test that the rest of the output is read before the exit code if a callback fails."""
+        mock_client = MagicMock()
+        chunks = iter([(b"1", None), (b"2", None), (b"3", None)])
+        mock_client.api.exec_start.return_value = chunks
+        mock_client.api.exec_inspect.return_value = {"Running": False, "ExitCode": 4}
+        session = SandboxDockerSession(client=mock_client)
+        session.container = MagicMock()
+
+        result = session.execute_command("python app.py", on_stdout=Mock(side_effect=RuntimeError))
+
+        assert result.exit_code == 4
+        assert list(chunks) == []
+
+    def test_streaming_session_reports_failed_install(self) -> None:
+        """Test that a failed library installation is not ignored by a streaming session."""
+        mock_client = MagicMock()
+        mock_client.api.exec_start.return_value = iter([(None, b"No matching distribution found")])
+        mock_client.api.exec_inspect.return_value = {"Running": False, "ExitCode": 1}
+        session = SandboxDockerSession(client=mock_client, stream=True)
+        session.container = MagicMock()
+
+        with pytest.raises(CommandFailedError):
+            session.install(["no-such-package"])
 
     @patch("tarfile.open")
     @patch("llm_sandbox.docker.Path")
