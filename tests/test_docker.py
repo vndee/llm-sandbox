@@ -934,24 +934,37 @@ class TestDockerContainerAPI:
         assert result.exit_code == 4
         assert list(chunks) == []
 
-    def test_streamed_command_stops_polling_after_timeout(self) -> None:
-        """Test that a timed out command in an existing container is not polled after the session closed."""
+    def test_streamed_command_stops_polling_after_close(self) -> None:
+        """Test that a command in an existing container is not polled after the session closed."""
+        polled = threading.Event()
+
+        def inspect(_exec_id: str) -> dict:
+            polled.set()
+            return {"Running": True, "ExitCode": None}
+
         mock_client = MagicMock()
-        mock_client.api.exec_start.side_effect = lambda *_args, **_kwargs: iter([(b"out", None)])
-        mock_client.api.exec_inspect.return_value = {"Running": True, "ExitCode": None}
+        mock_client.api.exec_start.return_value = iter([(b"out", None)])
+        mock_client.api.exec_inspect.side_effect = inspect
         session = SandboxDockerSession(client=mock_client, container_id="container-1")
         session.container = MagicMock()
-        workers: list[threading.Thread] = []
+        errors: list[Exception] = []
 
         def run() -> None:
-            workers.append(threading.current_thread())
-            session.execute_command("python app.py", on_stdout=Mock())
+            try:
+                session.execute_command("python app.py", on_stdout=Mock())
+            except NotOpenSessionError as e:
+                errors.append(e)
 
-        with pytest.raises(SandboxTimeoutError):
-            session._execute_with_timeout(run, timeout=0.1)
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        assert polled.wait(timeout=5)
 
-        workers[0].join(timeout=5)
-        assert not workers[0].is_alive()
+        # A timeout closes a session that uses an existing container.
+        session._handle_timeout()
+        worker.join(timeout=5)
+
+        assert not worker.is_alive()
+        assert len(errors) == 1
 
     def test_streaming_session_reports_failed_install(self) -> None:
         """Test that a failed library installation is not ignored by a streaming session."""
