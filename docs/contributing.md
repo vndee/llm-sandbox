@@ -22,8 +22,8 @@ By participating in this project, you agree to abide by our Code of Conduct:
 - Git
 
 The library and its tests support Python 3.10 or higher. Pre-commit and tox tooling
-require Python 3.11 or higher so they can use Filelock 4.2.1 or later, which fixes
-the SQLite-backed reader/writer lock vulnerability.
+require Python 3.11 or higher so they can use Filelock 4.3.0 or later, which fixes
+the known filelock security vulnerabilities.
 
 ### Setting Up Development Environment
 
