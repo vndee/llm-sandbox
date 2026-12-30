@@ -10,6 +10,7 @@ from docker.errors import ImageNotFound, NotFound
 
 from llm_sandbox.const import DefaultImage, EncodingErrorsType, SupportedLanguage
 from llm_sandbox.core.config import SessionConfig
+from llm_sandbox.core.mixins import StreamedOutput
 from llm_sandbox.core.session_base import BaseSession
 from llm_sandbox.data import StreamCallback
 from llm_sandbox.exceptions import ContainerError, ImagePullError, NotOpenSessionError, SandboxTimeoutError
@@ -47,9 +48,12 @@ class DockerContainerAPI:
         workdir = kwargs.get("workdir")
         # Allow callers to override the stream mode (e.g., when callbacks are provided).
         stream = kwargs.get("stream", self.stream)
+        if stream:
+            return 0, self._stream_command(container, command, workdir)
+
         exec_kwargs: dict[str, Any] = {
             "cmd": command,
-            "stream": stream,
+            "stream": False,
             "tty": False,
             "stderr": True,
             "stdout": True,
@@ -60,6 +64,16 @@ class DockerContainerAPI:
 
         result = container.exec_run(**exec_kwargs)
         return result.exit_code or 0, result.output
+
+    def _stream_command(self, container: Any, command: str, workdir: str | None) -> StreamedOutput:
+        """Start a command and stream its output.
+
+        ``container.exec_run(stream=True)`` never tells the exit code nor the exec ID needed to ask for it.
+        """
+        api = self.client.api
+        exec_id = api.exec_create(container.id, command, workdir=workdir)["Id"]
+        chunks = api.exec_start(exec_id, stream=True, demux=True)
+        return StreamedOutput(chunks, lambda: api.exec_inspect(exec_id))
 
     def copy_to_container(self, container: Any, src: str, dest: str, **_kwargs: Any) -> None:
         """Copy file to Docker container."""
@@ -195,7 +209,7 @@ class SandboxDockerSession(BaseSession):
             path (str): The path to ensure exists.
 
         """
-        mkdir_result = self.container_api.execute_command(self.container, f"mkdir -p {shlex.quote(path)}")
+        mkdir_result = self.container_api.execute_command(self.container, f"mkdir -p {shlex.quote(path)}", stream=False)
         if mkdir_result[0] != 0:
             stdout_output, stderr_output = self._process_non_stream_output(mkdir_result[1])
             error_msg = stderr_output or stdout_output

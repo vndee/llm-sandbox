@@ -513,12 +513,13 @@ class TestSandboxPodmanSessionCommands:
             (b"stdout chunk 2", b"stderr chunk 2"),
             (b"final stdout", b"final stderr"),
         ]
-        mock_container.exec_run.return_value = (0, iter(mock_output))
+        session.client.api.get.return_value.json.return_value = {"Running": False, "ExitCode": 3}
         session.container = mock_container
 
-        result = session.execute_command("ls -l")
+        with patch("llm_sandbox.podman.podman_api.stream_frames", return_value=iter(mock_output)):
+            result = session.execute_command("ls -l")
 
-        assert result.exit_code == 0
+        assert result.exit_code == 3
         assert result.stdout == "stdout chunk 1stdout chunk 2final stdout"
         assert result.stderr == "stderr chunk 1stderr chunk 2final stderr"
 
@@ -538,12 +539,13 @@ class TestSandboxPodmanSessionCommands:
         mock_output = [
             ("string stdout", "string stderr"),
         ]
-        mock_container.exec_run.return_value = (0, iter(mock_output))
+        session.client.api.get.return_value.json.return_value = {"Running": False, "ExitCode": 3}
         session.container = mock_container
 
-        result = session.execute_command("echo test")
+        with patch("llm_sandbox.podman.podman_api.stream_frames", return_value=iter(mock_output)):
+            result = session.execute_command("echo test")
 
-        assert result.exit_code == 0
+        assert result.exit_code == 3
         assert result.stdout == "string stdout"
         assert result.stderr == "string stderr"
 

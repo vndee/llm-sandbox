@@ -247,17 +247,16 @@ class TestAutoStreamEnablement:
 
         mock_container = MagicMock()
         # Return streaming output when stream=True is passed
-        mock_container.exec_run.return_value = Mock(
-            exit_code=0,
-            output=iter([(b"streamed", None)]),
-        )
+        session.client.api.exec_start.return_value = iter([(b"streamed", None)])
+        session.client.api.exec_inspect.return_value = {"Running": False, "ExitCode": 0}
         session.container = mock_container
 
         stdout_chunks: list[str] = []
         result = session.execute_command("echo test", on_stdout=stdout_chunks.append)
 
-        # Verify exec_run was called with stream=True (auto-enabled)
-        call_kwargs = mock_container.exec_run.call_args[1]
+        # Verify the command was started with stream=True (auto-enabled)
+        mock_container.exec_run.assert_not_called()
+        call_kwargs = session.client.api.exec_start.call_args[1]
         assert call_kwargs["stream"] is True
 
         assert result.exit_code == 0
@@ -408,7 +407,8 @@ class TestEndToEndStreamingDocker:
             (b"line2\n", b"warning\n"),
             (None, b"error\n"),
         ]
-        mock_container.exec_run.return_value = Mock(exit_code=0, output=iter(mock_output))
+        session.client.api.exec_start.return_value = iter(mock_output)
+        session.client.api.exec_inspect.return_value = {"Running": False, "ExitCode": 0}
         session.container = mock_container
 
         stdout_chunks: list[str] = []
@@ -437,7 +437,8 @@ class TestEndToEndStreamingDocker:
 
         mock_container = MagicMock()
         mock_output = [(b"out", b"err")]
-        mock_container.exec_run.return_value = Mock(exit_code=0, output=iter(mock_output))
+        session.client.api.exec_start.return_value = iter(mock_output)
+        session.client.api.exec_inspect.return_value = {"Running": False, "ExitCode": 0}
         session.container = mock_container
 
         stdout_chunks: list[str] = []
@@ -458,7 +459,8 @@ class TestEndToEndStreamingDocker:
 
         mock_container = MagicMock()
         mock_output = [(b"out", b"err")]
-        mock_container.exec_run.return_value = Mock(exit_code=0, output=iter(mock_output))
+        session.client.api.exec_start.return_value = iter(mock_output)
+        session.client.api.exec_inspect.return_value = {"Running": False, "ExitCode": 0}
         session.container = mock_container
 
         stderr_chunks: list[str] = []

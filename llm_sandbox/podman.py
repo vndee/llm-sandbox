@@ -1,13 +1,17 @@
 # ruff: noqa: E501
+import json
 import re
+import shlex
 from typing import TYPE_CHECKING, Any
 
 from podman import PodmanClient
+from podman import api as podman_api
 from podman.errors.exceptions import ImageNotFound as PodmanImageNotFound
 from podman.errors.exceptions import NotFound as PodmanNotFound
 
 from llm_sandbox.const import EncodingErrorsType, SupportedLanguage
 from llm_sandbox.core.config import SessionConfig
+from llm_sandbox.core.mixins import StreamedOutput
 from llm_sandbox.docker import DockerContainerAPI, SandboxDockerSession
 from llm_sandbox.exceptions import ContainerError, ImagePullError
 from llm_sandbox.security import SecurityPolicy
@@ -28,9 +32,12 @@ class PodmanContainerAPI(DockerContainerAPI):
         """Execute command in Podman container."""
         workdir = kwargs.get("workdir")
         stream = kwargs.get("stream", self.stream)
+        if stream:
+            return 0, self._stream_command(container, command, workdir)
+
         exec_kwargs: dict[str, Any] = {
             "cmd": command,
-            "stream": stream,
+            "stream": False,
             "tty": False,
             "stderr": True,
             "stdout": True,
@@ -43,6 +50,33 @@ class PodmanContainerAPI(DockerContainerAPI):
         # Podman returns (exit_code, output) tuple, Docker returns object with .exit_code and .output
         exit_code, output = result
         return exit_code or 0, output
+
+    def _stream_command(self, container: Any, command: str, workdir: str | None) -> StreamedOutput:
+        """Start a command and stream its output, using the same requests as podman's ``exec_run``."""
+        api = self.client.api
+        response = api.post(
+            f"/containers/{container.id}/exec",
+            data=json.dumps({
+                "AttachStderr": True,
+                "AttachStdin": False,
+                "AttachStdout": True,
+                "Cmd": shlex.split(command),
+                "Tty": False,
+                "WorkingDir": workdir,
+            }),
+        )
+        response.raise_for_status()
+        exec_id = response.json()["Id"]
+
+        started = api.post(f"/exec/{exec_id}/start", data=json.dumps({"Detach": False, "Tty": False}), stream=True)
+        started.raise_for_status()
+
+        def inspect() -> dict[str, Any]:
+            state = api.get(f"/exec/{exec_id}/json")
+            state.raise_for_status()
+            return dict(state.json())
+
+        return StreamedOutput(podman_api.stream_frames(started, demux=True), inspect)
 
 
 class SandboxPodmanSession(SandboxDockerSession):
