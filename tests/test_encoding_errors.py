@@ -115,6 +115,36 @@ class TestEncodingErrors:
         assert stdout == ""
         assert stderr == ""
 
+    @pytest.mark.parametrize("mode", ["strict", "replace", "ignore", "surrogateescape", "backslashreplace"])
+    def test_stream_joins_characters_split_between_chunks(self, mock_docker_client: MagicMock, mode: Any) -> None:
+        """A character whose bytes arrive in two chunks is decoded once, on both streams."""
+        session = SandboxDockerSession(client=mock_docker_client, encoding_errors=mode, stream=True)
+        euro = "\u20ac".encode()
+        received: dict[str, list[str]] = {"stdout": [], "stderr": []}
+
+        def mock_stream() -> Generator[tuple[bytes | None, bytes | None], Any, None]:
+            yield (b"10 " + euro[:1], None)
+            yield (None, b"20 " + euro[:2])
+            yield (euro[1:], None)
+            yield (b" total", euro[2:] + b" error")
+
+        stdout, stderr = session._process_stream_output(
+            mock_stream(), on_stdout=received["stdout"].append, on_stderr=received["stderr"].append
+        )
+
+        assert stdout == "10 \u20ac total"
+        assert stderr == "20 \u20ac error"
+        assert received == {"stdout": ["10 ", "\u20ac", " total"], "stderr": ["20 ", "\u20ac error"]}
+
+    @pytest.mark.parametrize(("mode", "expected"), [("strict", "10 "), ("replace", "10 \ufffd"), ("ignore", "10 ")])
+    def test_stream_ends_inside_a_character(self, mock_docker_client: MagicMock, mode: Any, expected: str) -> None:
+        """An incomplete character at the end of the output is handled by the encoding_errors setting."""
+        session = SandboxDockerSession(client=mock_docker_client, encoding_errors=mode, stream=True)
+
+        stdout, _ = session._process_stream_output(iter([(b"10 \xe2\x82", None)]))
+
+        assert stdout == expected
+
     def test_valid_utf8_works_with_all_modes(self, mock_docker_client: MagicMock) -> None:
         """Valid UTF-8 works correctly with all encoding modes."""
         valid_utf8 = "Hello, \u4e16\u754c!".encode()  # "Hello, World!" with Chinese characters

@@ -1,3 +1,4 @@
+import codecs
 import io
 import shlex
 import tarfile
@@ -266,35 +267,42 @@ class SandboxDockerSession(BaseSession):
             A tuple of (accumulated_stdout, accumulated_stderr).
 
         """
-        stdout_output, stderr_output = "", ""
+        stdout_parts: list[str] = []
+        stderr_parts: list[str] = []
+        # A chunk can end in the middle of a character, so the decoders keep its first bytes for the next chunk.
+        stdout_decoder, stderr_decoder = (
+            codecs.getincrementaldecoder("utf-8")(errors=self.config.encoding_errors) for _ in range(2)
+        )
+
+        def add_stdout(decoded: str) -> None:
+            stdout_parts.append(decoded)
+            if decoded and on_stdout:
+                on_stdout(decoded)
+
+        def add_stderr(decoded: str) -> None:
+            stderr_parts.append(decoded)
+            if decoded and on_stderr:
+                on_stderr(decoded)
 
         try:
             for stdout_chunk, stderr_chunk in output:
                 if stdout_chunk:
-                    decoded = (
-                        stdout_chunk.decode("utf-8", errors=self.config.encoding_errors)
-                        if isinstance(stdout_chunk, bytes)
-                        else str(stdout_chunk)
+                    add_stdout(
+                        stdout_decoder.decode(stdout_chunk) if isinstance(stdout_chunk, bytes) else str(stdout_chunk)
                     )
-                    stdout_output += decoded
-                    if on_stdout:
-                        on_stdout(decoded)
                 if stderr_chunk:
-                    decoded = (
-                        stderr_chunk.decode("utf-8", errors=self.config.encoding_errors)
-                        if isinstance(stderr_chunk, bytes)
-                        else str(stderr_chunk)
+                    add_stderr(
+                        stderr_decoder.decode(stderr_chunk) if isinstance(stderr_chunk, bytes) else str(stderr_chunk)
                     )
-                    stderr_output += decoded
-                    if on_stderr:
-                        on_stderr(decoded)
+            add_stdout(stdout_decoder.decode(b"", final=True))
+            add_stderr(stderr_decoder.decode(b"", final=True))
         except Exception as e:
             if isinstance(e, SandboxTimeoutError):
                 raise
 
             self._log(f"Error processing stream output: {e}", "warning")
 
-        return stdout_output, stderr_output
+        return "".join(stdout_parts), "".join(stderr_parts)
 
     def _handle_timeout(self) -> None:
         """Handle Docker timeout cleanup."""
