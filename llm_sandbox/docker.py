@@ -267,21 +267,20 @@ class SandboxDockerSession(BaseSession):
             A tuple of (accumulated_stdout, accumulated_stderr).
 
         """
-        stdout_output, stderr_output = "", ""
+        stdout_parts: list[str] = []
+        stderr_parts: list[str] = []
         # A chunk can end in the middle of a character, so the decoders keep its first bytes for the next chunk.
         stdout_decoder, stderr_decoder = (
             codecs.getincrementaldecoder("utf-8")(errors=self.config.encoding_errors) for _ in range(2)
         )
 
         def add_stdout(decoded: str) -> None:
-            nonlocal stdout_output
-            stdout_output += decoded
+            stdout_parts.append(decoded)
             if decoded and on_stdout:
                 on_stdout(decoded)
 
         def add_stderr(decoded: str) -> None:
-            nonlocal stderr_output
-            stderr_output += decoded
+            stderr_parts.append(decoded)
             if decoded and on_stderr:
                 on_stderr(decoded)
 
@@ -303,7 +302,7 @@ class SandboxDockerSession(BaseSession):
 
             self._log(f"Error processing stream output: {e}", "warning")
 
-        return stdout_output, stderr_output
+        return "".join(stdout_parts), "".join(stderr_parts)
 
     def _handle_timeout(self) -> None:
         """Handle Docker timeout cleanup."""
