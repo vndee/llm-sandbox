@@ -36,6 +36,9 @@ def _check_dependency(backend: SandboxBackend | str) -> None:
     if backend == SandboxBackend.PODMAN and not find_spec("podman"):
         msg = "Podman backend requires 'podman' package. Install it with: pip install llm-sandbox[podman]"
         raise MissingDependencyError(msg)
+    if backend == SandboxBackend.AMBER and not find_spec("amber_sdk"):
+        msg = "Amber backend requires 'amber-sandbox' package. Install it with: pip install llm-sandbox[amber]"
+        raise MissingDependencyError(msg)
 
 
 def _check_pool_backend(backend: SandboxBackend | str) -> None:
@@ -68,6 +71,7 @@ def create_session(
             - SandboxBackend.NSJAIL (Linux, no container daemon)
             - SandboxBackend.WINDOWS_MXC (native Windows PSEC)
             - SandboxBackend.WSL2_BUBBLEWRAP (Windows client, Linux sandbox in WSL2)
+            - SandboxBackend.AMBER (remote Firecracker microVM, needs an Amber API key)
         pool (ContainerPoolManager | None): Pool manager to use for container pooling.
             If provided, containers are acquired from the pool instead of being created new.
             Create a pool manager using `create_pool_manager()` from llm_sandbox.pool.

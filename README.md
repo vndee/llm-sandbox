@@ -40,6 +40,7 @@ Documentation: https://vndee.github.io/llm-sandbox/
 - **NsJail**: Local Linux namespaces and native seccomp policies without a daemon
 - **Windows MXC**: Native Windows process isolation through Microsoft's MXC/PSEC APIs
 - **WSL2 Bubblewrap**: Linux namespaces and seccomp in an explicitly selected WSL2 distribution
+- **Amber**: Hosted Firecracker microVMs, one for each session, with an Amber API key
 - **Backend Registry**: Register additional adapters and inspect their supported features
 
 ### 🌐 Multi-Language Support
@@ -82,11 +83,16 @@ pip install 'llm-sandbox[podman]'
 
 # All optional container SDKs
 pip install 'llm-sandbox[docker,k8s,podman]'
+
+# For Amber hosted microVMs
+pip install 'llm-sandbox[amber]'
 ```
 
 Bubblewrap and NsJail use the base Python package plus system executables; no container SDK extra is needed. See [local backend requirements](docs/backends.md#local-linux-backends) for Linux prerequisites.
 
 The Windows adapters also need no container SDK. `windows-mxc` requires a compatible Windows host and the native helper, while `wsl2-bubblewrap` requires a configured WSL2 distribution with the matching Python package and Linux prerequisites. See [Windows requirements](docs/backends.md#windows-backends); neither adapter installs an OS runtime or falls back to unsandboxed execution.
+
+The Amber backend runs each session in a hosted Firecracker microVM and needs an Amber API key in `AMBER_API_KEY`. See [Amber requirements and limits](docs/backends.md#amber-backend).
 
 ### Development Installation
 

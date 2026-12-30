@@ -102,3 +102,26 @@ except ImportError as e:
     result = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)  # noqa: S603
     assert result.returncode == 0, f"Import failed: {result.stderr}"
     assert "SUCCESS" in result.stdout
+
+
+def test_amber_backend_loads_only_when_selected() -> None:
+    """Importing llm_sandbox loads neither the Amber backend nor its SDK. Selecting the backend loads both."""
+    code = """
+import sys
+
+import llm_sandbox
+
+loaded = [name for name in ("llm_sandbox.amber", "amber_sdk") if name in sys.modules]
+if loaded:
+    print(f"FAILURE: loaded on import: {loaded}")
+    sys.exit(1)
+
+llm_sandbox.SandboxSession(backend="amber")
+if "llm_sandbox.amber" not in sys.modules or "amber_sdk" not in sys.modules:
+    print("FAILURE: selecting the backend did not load it")
+    sys.exit(1)
+print("SUCCESS")
+"""
+    result = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)  # noqa: S603
+    assert result.returncode == 0, f"Lazy import check failed: {result.stdout}{result.stderr}"
+    assert "SUCCESS" in result.stdout
