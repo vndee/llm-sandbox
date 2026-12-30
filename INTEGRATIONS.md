@@ -40,6 +40,14 @@ The package is yours. You own the release cadence, the support burden, and the c
 **You do not need our approval to publish one.** LLM Sandbox is MIT-licensed and the entry-point interface is public. There is no application, no review, and no fee. If you build one, open an issue and we will add it to the community plugin index; that listing records that the plugin exists and is community-maintained, and implies no endorsement or guarantee from us.
 Naming convention: `llm-sandbox-<service>`. Please do not publish a package named `llm-sandbox-*` that is a fork or a vendored copy rather than a dependent — it confuses users about which package they are installing.
 
+## Community plugins
+
+A listing here records that the plugin exists and is community-maintained; it implies no endorsement or guarantee from this project.
+
+| Package | Service | Backend name | Maintainer |
+|---------|---------|--------------|------------|
+| `llm-sandbox-floo` ([plugins/llm-sandbox-floo](plugins/llm-sandbox-floo/)) | [Floo](https://getfloo.com) hosted sandboxes, via the `floo-sandbox` Python SDK | `floo` | Floo |
+
 ## Disclosure
 
 If you are an employee of, contractor for, or otherwise compensated by the service your contribution integrates, please say so in the pull request. This is not a barrier — most vendor integrations are written by the vendor, and that is expected.
