@@ -275,6 +275,10 @@ class ContainerPoolManager(ABC):
             # Pool is at max capacity - handle based on exhaustion strategy
             return self._handle_exhaustion()
 
+    def is_healthy(self, container: PooledContainer) -> bool:
+        """Probe a borrowed container before returning it to the pool."""
+        return self._health_check_impl(container.container)
+
     def release(self, container: PooledContainer) -> None:
         """Release a container back to the pool.
 
@@ -289,17 +293,18 @@ class ContainerPoolManager(ABC):
                 return
 
             # Check if container should be recycled
-            if container.is_expired(
+            if container.state == ContainerState.UNHEALTHY or container.is_expired(
                 self.config.max_container_lifetime,
                 self.config.max_container_uses,
             ):
                 self.logger.info(
-                    "Container %s expired (age=%.1fs, uses=%d), recycling",
+                    "Recycling container %s (age=%.1fs, uses=%d)",
                     container.container_id,
                     time.time() - container.created_at,
                     container.use_count,
                 )
                 self._destroy_container(container)
+                self._condition.notify()
                 self._ensure_min_pool_size()
             else:
                 # Return to pool
@@ -435,7 +440,11 @@ class ContainerPoolManager(ABC):
             # Wait for notification
             if self._condition.wait(timeout=remaining_timeout):
                 # Got notified, try to get container again
+                if self._closed:
+                    raise PoolClosedError
                 container = self._get_idle_container()
+                if container is None and len(self._pool) < self.config.max_pool_size:
+                    container = self._create_container()
                 if container:
                     container.mark_busy()
                     return container

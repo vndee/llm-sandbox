@@ -1,4 +1,6 @@
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -243,6 +245,34 @@ class TestContainerPoolManager:
         assert stats["state_counts"]["idle"] == 1
 
         pool.close()
+
+    def test_waiter_can_replace_unhealthy_container(self) -> None:
+        """A waiting acquisition can use capacity freed by a failed session."""
+        config = PoolConfig(
+            min_pool_size=0,
+            max_pool_size=1,
+            exhaustion_strategy=ExhaustionStrategy.WAIT,
+            acquisition_timeout=2,
+            enable_prewarming=False,
+        )
+        with MockPoolManager(client=MagicMock(), config=config, lang=SupportedLanguage.PYTHON) as pool:
+            first = pool.acquire()
+            ready = Event()
+
+            def acquire() -> PooledContainer:
+                # Hold the reentrant lock until acquire() starts waiting.
+                with pool._condition:
+                    ready.set()
+                    return pool.acquire()
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                waiting = executor.submit(acquire)
+                assert ready.wait(timeout=2)
+                first.mark_unhealthy()
+                pool.release(first)
+                replacement = waiting.result(timeout=3)
+                assert replacement.container_id != first.container_id
+                pool.release(replacement)
 
     def test_wait_for_container_timeout(self) -> None:
         """Test waiting for container timeout."""

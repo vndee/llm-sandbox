@@ -167,14 +167,29 @@ class PooledSandboxSession:
             msg = "Pool manager not initialized"
             raise RuntimeError(msg)
 
-        self._pooled_container = self._pool_manager.acquire()
+        container = self._pool_manager.acquire()
+        backend = None
+        try:
+            backend = self._create_backend_session(container.container_id)
+            backend.open()
+        except BaseException:
+            # __exit__ won't run if __enter__ fails. Preserve the original error.
+            if backend is not None:
+                try:
+                    backend.close()
+                    if not self._pool_manager.is_healthy(container):
+                        container.mark_unhealthy()
+                except Exception:
+                    container.mark_unhealthy()
+                    self._logger.exception("Failed to clean up or check container %s", container.container_id)
+            try:
+                self._pool_manager.release(container)
+            except Exception:
+                self._logger.exception("Failed to release container %s after open failed", container.container_id)
+            raise
 
-        # Create backend-specific session connected to the pooled container
-        self._backend_session = self._create_backend_session(self._pooled_container.container_id)
-
-        # Open the backend session (this connects to the existing container)
-        if self._backend_session:
-            self._backend_session.open()
+        self._pooled_container = container
+        self._backend_session = backend
 
         if self._verbose:
             self._logger.info("Acquired container %s from pool", self._pooled_container.container_id)
