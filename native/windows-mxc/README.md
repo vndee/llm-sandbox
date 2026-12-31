@@ -118,9 +118,12 @@ this helper does not promise registry-read isolation. Clipboard access, input
 injection and desktop/system control remain restricted while permitting Win32k
 startup requirements for console applications.
 
-Offline mode additionally carries explicit IPv4 and IPv6 deny-all egress rules;
-host mode requests explicit host-loopback access. Both shapes require PSEC in
-the pinned SDK. If PSEC cannot satisfy the policy, SDK validation rejects it
+Offline mode additionally carries explicit egress denies for all IPv6 addresses
+and for all IPv4 addresses except 127.0.0.0/8. Denying that range would also
+block connections inside the sandbox, which Python's asyncio needs to start. The
+default denies still block the host's loopback. Host mode requests explicit
+host-loopback access. Both shapes require PSEC in the pinned SDK. If PSEC cannot
+satisfy the policy, SDK validation rejects it
 instead of selecting transitional SBOX.
 
 The child gets EOF on stdin. Its stdout and stderr are forwarded concurrently

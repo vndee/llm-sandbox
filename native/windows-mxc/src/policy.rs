@@ -11,6 +11,21 @@ use wxc_common::models::{
     NetworkRule, UiPolicy,
 };
 
+/// First octet and prefix length of the networks covering all of IPv4 except
+/// 127.0.0.0/8. An explicit deny there also blocks connections inside the
+/// sandbox, which Python's asyncio opens to its own process on Windows. The
+/// default denies still block the host's loopback.
+const OFFLINE_IPV4_DENIES: [(u8, u8); 8] = [
+    (0, 2),
+    (64, 3),
+    (96, 4),
+    (112, 5),
+    (120, 6),
+    (124, 7),
+    (126, 8),
+    (128, 1),
+];
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunRequest {
@@ -150,22 +165,21 @@ pub fn prepare(request: RunRequest) -> Result<ExecutionRequest, String> {
         Vec::new()
     } else {
         vec![NetworkRule {
-            to: vec![
-                NetworkPeer {
-                    cidr: NetworkCidr {
-                        address: Ipv4Addr::UNSPECIFIED.into(),
-                        prefix_length: 0,
-                    },
+            to: OFFLINE_IPV4_DENIES
+                .into_iter()
+                .map(|(first_octet, prefix_length)| NetworkCidr {
+                    address: Ipv4Addr::new(first_octet, 0, 0, 0).into(),
+                    prefix_length,
+                })
+                .chain([NetworkCidr {
+                    address: Ipv6Addr::UNSPECIFIED.into(),
+                    prefix_length: 0,
+                }])
+                .map(|cidr| NetworkPeer {
+                    cidr,
                     except: Vec::new(),
-                },
-                NetworkPeer {
-                    cidr: NetworkCidr {
-                        address: Ipv6Addr::UNSPECIFIED.into(),
-                        prefix_length: 0,
-                    },
-                    except: Vec::new(),
-                },
-            ],
+                })
+                .collect(),
             ports: Vec::new(),
         }]
     };
@@ -278,17 +292,23 @@ pub(crate) mod tests {
                     assert_eq!(egress.default, NetworkAction::Deny);
                     assert!(egress.allow.is_empty());
                     assert_eq!(egress.deny.len(), 1);
-                    let all_addresses = &egress.deny[0];
-                    assert!(all_addresses.ports.is_empty());
-                    assert_eq!(all_addresses.to.len(), 2);
-                    assert_eq!(all_addresses.to[0].cidr.address, Ipv4Addr::UNSPECIFIED);
-                    assert_eq!(all_addresses.to[1].cidr.address, Ipv6Addr::UNSPECIFIED);
-                    assert!(
-                        all_addresses
-                            .to
-                            .iter()
-                            .all(|peer| peer.cidr.prefix_length == 0 && peer.except.is_empty())
-                    );
+                    let denied = &egress.deny[0];
+                    assert!(denied.ports.is_empty());
+                    assert!(denied.to.iter().all(|peer| peer.except.is_empty()));
+                    let (ipv6, ipv4) = denied.to.split_last().unwrap();
+                    assert_eq!(ipv6.cidr.address, Ipv6Addr::UNSPECIFIED);
+                    assert_eq!(ipv6.cidr.prefix_length, 0);
+                    // Every IPv4 /8 is denied except loopback.
+                    for octet in 0..=255u8 {
+                        let covered = ipv4.iter().any(|peer| {
+                            let std::net::IpAddr::V4(network) = peer.cidr.address else {
+                                panic!("unexpected IPv6 network {:?}", peer.cidr);
+                            };
+                            let shift = 8 - u32::from(peer.cidr.prefix_length);
+                            u32::from(octet) >> shift == u32::from(network.octets()[0]) >> shift
+                        });
+                        assert_eq!(covered, octet != 127, "{octet}.0.0.0/8");
+                    }
                 }
             }
         }

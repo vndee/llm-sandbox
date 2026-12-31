@@ -1063,6 +1063,17 @@ def test_native_network_none_blocks_listening_host_service(native_mxc: Callable[
 
 
 @pytest.mark.integration
+def test_native_network_none_allows_loopback_inside_the_sandbox(
+    native_mxc: Callable[..., mxc.WindowsMxcSession],
+) -> None:
+    """Python's asyncio opens a loopback connection to its own process on Windows."""
+    with native_mxc() as session:
+        output = session.run("import asyncio;asyncio.run(asyncio.sleep(0));print('ok')", timeout=30)
+        assert output.exit_code == 0, output.stderr
+        assert output.stdout.strip() == "ok"
+
+
+@pytest.mark.integration
 def test_native_descendants_cannot_outlive_foreground(native_mxc: Callable[..., mxc.WindowsMxcSession]) -> None:
     """Job cleanup stops detached child process groups when the command returns."""
     child = "import pathlib,time;time.sleep(1);pathlib.Path('escaped.txt').write_text('escaped')"
