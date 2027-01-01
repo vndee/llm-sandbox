@@ -2,6 +2,7 @@ import base64
 import io
 import logging
 import re
+import shlex
 import tarfile
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -114,9 +115,10 @@ class AbstractLanguageHandler(ABC):
         """
         if not self.config.package_manager:
             raise PackageManagerError(self.config.name)
-        # Reject shell-metacharacters before interpolation (issue #162).
+        # Reject shell-metacharacters before interpolation (issue #162) and quote
+        # valid specifiers (e.g. PEP 440 bounds/extras) for POSIX-shell backends.
         library = validate_package_name(library, self.config.name.lower())
-        return f"{self.config.package_manager} {library}"
+        return f"{self.config.package_manager} {shlex.quote(library)}"
 
     def inject_plot_detection_code(self, code: str) -> str:
         """Inject code to detect and capture plots.

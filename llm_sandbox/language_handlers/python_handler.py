@@ -1,5 +1,6 @@
 import logging
 import re
+import shlex
 
 from llm_sandbox.const import SupportedLanguage
 from llm_sandbox.exceptions import LanguageNotSupportPlotError
@@ -62,11 +63,13 @@ class PythonHandler(AbstractLanguageHandler):
 
         """
         # Reject anything outside the PEP 508 / PEP 440 charset before it
-        # reaches the shell (issue #162).
+        # reaches the shell (issue #162), then quote valid specifiers so
+        # POSIX-shell backends do not treat >, <, [, or * as shell operators.
         library = validate_package_name(library, "python")
         if runtime_context and runtime_context.pip_executable_path and runtime_context.pip_cache_dir:
             return (
-                f"{runtime_context.pip_executable_path} install {library} --cache-dir {runtime_context.pip_cache_dir}"
+                f"{runtime_context.pip_executable_path} install {shlex.quote(library)} "
+                f"--cache-dir {runtime_context.pip_cache_dir}"
             )
 
         # Fall back to static config for backwards compatibility
