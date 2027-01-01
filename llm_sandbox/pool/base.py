@@ -444,7 +444,12 @@ class ContainerPoolManager(ABC):
                     raise PoolClosedError
                 container = self._get_idle_container()
                 if container is None and len(self._pool) < self.config.max_pool_size:
-                    container = self._create_container()
+                    try:
+                        container = self._create_container()
+                    except BaseException:
+                        # The slot is still free. Let another waiter try before we leave.
+                        self._condition.notify()
+                        raise
                 if container:
                     container.mark_busy()
                     return container

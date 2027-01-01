@@ -1,8 +1,8 @@
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from threading import Event
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -246,33 +246,48 @@ class TestContainerPoolManager:
 
         pool.close()
 
-    def test_waiter_can_replace_unhealthy_container(self) -> None:
-        """A waiting acquisition can use capacity freed by a failed session."""
+    @pytest.mark.parametrize(("failures", "timeout"), [(0, 2), (1, 2), (2, None)])
+    def test_waiter_can_replace_unhealthy_container(self, failures: int, timeout: float | None) -> None:
+        """A failed replacement must leave the next waiter able to use the free slot."""
         config = PoolConfig(
             min_pool_size=0,
             max_pool_size=1,
             exhaustion_strategy=ExhaustionStrategy.WAIT,
-            acquisition_timeout=2,
+            acquisition_timeout=timeout,
             enable_prewarming=False,
         )
-        with MockPoolManager(client=MagicMock(), config=config, lang=SupportedLanguage.PYTHON) as pool:
+        # Close the pool before joining workers so a regression cannot hang the test.
+        with (
+            ThreadPoolExecutor(max_workers=failures + 1) as executor,
+            MockPoolManager(client=MagicMock(), config=config, lang=SupportedLanguage.PYTHON) as pool,
+        ):
             first = pool.acquire()
-            ready = Event()
 
-            def acquire() -> PooledContainer:
+            def acquire(ready: Event) -> PooledContainer:
                 # Hold the reentrant lock until acquire() starts waiting.
                 with pool._condition:
                     ready.set()
                     return pool.acquire()
 
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                waiting = executor.submit(acquire)
+            waiting = []
+            for _ in range(failures + 1):
+                ready = Event()
+                waiting.append(executor.submit(acquire, ready))
                 assert ready.wait(timeout=2)
+
+            errors = [RuntimeError("replacement failed") for _ in range(failures)]
+            with patch.object(
+                pool, "_create_session_for_container", side_effect=[*errors, pool._create_session_for_container()]
+            ):
                 first.mark_unhealthy()
                 pool.release(first)
-                replacement = waiting.result(timeout=3)
-                assert replacement.container_id != first.container_id
-                pool.release(replacement)
+                _, pending = wait(waiting, timeout=3)
+                assert not pending
+
+            assert {task.exception() for task in waiting} == {None, *errors}
+            (replacement,) = [task.result() for task in waiting if task.exception() is None]
+            assert replacement.container_id != first.container_id
+            pool.release(replacement)
 
     def test_wait_for_container_timeout(self) -> None:
         """Test waiting for container timeout."""
