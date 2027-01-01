@@ -6,7 +6,7 @@ import pytest
 
 from llm_sandbox.const import SandboxBackend, SupportedLanguage
 from llm_sandbox.data import ConsoleOutput
-from llm_sandbox.pool.config import PoolConfig
+from llm_sandbox.pool.config import ExhaustionStrategy, PoolConfig
 from llm_sandbox.pool.exceptions import SessionNotOpenError
 from llm_sandbox.pool.session import ArtifactPooledSandboxSession, DuplicateClientError, PooledSandboxSession
 
@@ -70,6 +70,60 @@ class TestPooledSandboxSessionInit:
 
 class TestPooledSandboxSessionLifecycle:
     """Test session open/close lifecycle."""
+
+    def test_duplicate_client_does_not_exhaust_pool(self) -> None:
+        """An invalid session argument must not strand an otherwise usable container."""
+        from llm_sandbox.pool.docker_pool import DockerPoolManager  # noqa: PLC0415
+
+        config = PoolConfig(
+            min_pool_size=0, max_pool_size=1, enable_prewarming=False, exhaustion_strategy=ExhaustionStrategy.FAIL_FAST
+        )
+        with (
+            DockerPoolManager(client=MagicMock(), config=config, lang=SupportedLanguage.PYTHON) as pool,
+            patch.object(pool, "_create_session_for_container") as create,
+        ):
+            create.return_value.container.id = "first"
+            with pytest.raises(DuplicateClientError), PooledSandboxSession(pool_manager=pool, client=pool.client):
+                pytest.fail("Session should not have opened")
+            acquired = pool.acquire()
+            create.assert_called_once()
+            assert acquired.container_id == "first"
+            pool.release(acquired)
+
+    @pytest.mark.parametrize("failure", ["transient", "unhealthy", "open_and_close"])
+    def test_failed_enter_frees_pool_capacity(self, failure: str) -> None:
+        """A failed context entry must not strand the only container in the pool."""
+        from llm_sandbox.pool.docker_pool import DockerPoolManager  # noqa: PLC0415
+
+        config = PoolConfig(
+            min_pool_size=0, max_pool_size=1, enable_prewarming=False, exhaustion_strategy=ExhaustionStrategy.FAIL_FAST
+        )
+        with DockerPoolManager(client=MagicMock(), config=config, lang=SupportedLanguage.PYTHON) as pool:
+            first, replacement = MagicMock(), MagicMock()
+            first.container.id = "first"
+            first.container.status = "exited" if failure == "unhealthy" else "running"
+            first.container.exec_run.return_value = (0, b"ok")
+            replacement.container.id = "replacement"
+            backend = MagicMock()
+            error = RuntimeError("initialization failed")
+            backend.open.side_effect = error
+            if failure == "open_and_close":
+                backend.close.side_effect = RuntimeError("cleanup failed")
+
+            session = PooledSandboxSession(pool_manager=pool)
+            with (
+                patch.object(pool, "_create_session_for_container", side_effect=[first, replacement]),
+                patch.object(session, "_create_backend_session", return_value=backend),
+            ):
+                with pytest.raises(RuntimeError, match="initialization failed"), session:
+                    pytest.fail("Session should not have opened")
+                assert session._pooled_container is None
+                assert session._backend_session is None
+                session.close()
+                acquired = pool.acquire()
+                assert acquired.container_id == ("first" if failure == "transient" else "replacement")
+                pool.release(acquired)
+            backend.close.assert_called_once()
 
     @patch("llm_sandbox.pool.docker_pool.docker.from_env")
     @patch("llm_sandbox.docker.SandboxDockerSession")
