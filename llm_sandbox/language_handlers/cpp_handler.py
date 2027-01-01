@@ -1,5 +1,6 @@
 import logging
 import re
+import shlex
 from typing import TYPE_CHECKING, Any
 
 from llm_sandbox.const import SupportedLanguage
@@ -59,13 +60,14 @@ class CppHandler(AbstractLanguageHandler):
         """
         # Reject shell-metacharacters before interpolation (issue #162).
         library = validate_package_name(library, "cpp")
+        quoted_library = shlex.quote(library)
         if runtime_context and runtime_context.workdir:
             # Use dynamic workdir from runtime context
             workdir = runtime_context.workdir
-            return f"apt-get install -y {library} -o Dir::Cache={workdir}/apt-cache"
+            return f"apt-get install -y {quoted_library} -o Dir::Cache={workdir}/apt-cache"
 
         # Fall back to /tmp for backwards compatibility
-        return f"apt-get install -y {library}"
+        return f"apt-get install -y {quoted_library}"
 
     def run_with_artifacts(
         self,
