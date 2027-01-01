@@ -2,9 +2,13 @@
 """Tests for the InteractiveSandboxSession."""
 
 import json
+import os
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
+import textwrap
 import time
 import uuid
 from pathlib import Path
@@ -337,6 +341,99 @@ def test_runner_persists_state_and_supports_magic(tmp_path: Path) -> None:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+# The part of IPython's shell that the runner uses. IPython is installed in the sandbox, not in the test environment.
+_IPYTHON_STAND_IN = textwrap.dedent(
+    """
+    import traceback
+    from types import SimpleNamespace
+
+
+    class InteractiveShell:
+        _instance = None
+
+        def __init__(self):
+            self.cache_size = 1000
+            self.user_ns = {}
+
+        @classmethod
+        def instance(cls):
+            cls._instance = cls._instance or cls()
+            return cls._instance
+
+        def run_cell(self, code, store_history=False, silent=False):
+            try:
+                exec(code, self.user_ns)
+            except (Exception, KeyboardInterrupt):
+                traceback.print_exc()
+                return SimpleNamespace(success=False)
+            return SimpleNamespace(success=True)
+    """
+)
+
+
+def _open_local_interactive_session(workdir: Path, env: dict[str, str]) -> InteractiveSandboxSession:
+    """Open an interactive session that runs its real commands and runner on this machine instead of in a container."""
+
+    def execute_command(command: str, **_: Any) -> ConsoleOutput:
+        # Docker runs a command without a shell as well.
+        result = subprocess.run(  # noqa: S603
+            shlex.split(command), capture_output=True, text=True, env=env, check=False, timeout=30
+        )
+        return ConsoleOutput(exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr)
+
+    backend = _stub_backend_session()
+    backend.config = SessionConfig(workdir=str(workdir))
+    backend.python_executable_path = sys.executable
+    backend.execute_command = execute_command
+    backend.execute_commands = lambda commands, **_: [execute_command(command) for command, _workdir in commands][-1]
+    backend.copy_to_runtime = shutil.copyfile
+    backend.copy_from_runtime = shutil.copyfile
+    with (
+        patch("llm_sandbox.interactive._create_backend_session", return_value=backend),
+        patch.object(InteractiveSandboxSession, "_ensure_runtime_dependencies"),
+    ):
+        session = InteractiveSandboxSession()
+        session.settings.poll_interval = 0.05
+        (workdir / ".interactive" / "commands").mkdir(parents=True)
+        (workdir / ".interactive" / "results").mkdir()
+        session.open()
+    return session
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the sandbox's /bin/sh commands")
+@pytest.mark.parametrize("use_ipython", [True, False], ids=["ipython", "stand-in"])
+def test_session_is_usable_after_cell_timeout(tmp_path: Path, use_ipython: bool) -> None:
+    """A cell that times out is interrupted, and later cells still run and see the earlier state."""
+    env = dict(os.environ)
+    if use_ipython:
+        pytest.importorskip("IPython")
+    else:
+        package = tmp_path / "stand_in" / "IPython" / "core"
+        package.mkdir(parents=True)
+        (package.parent / "__init__.py").touch()
+        (package / "__init__.py").touch()
+        (package / "interactiveshell.py").write_text(_IPYTHON_STAND_IN, encoding="utf-8")
+        env["PYTHONPATH"] = str(tmp_path / "stand_in")
+
+    workdir = tmp_path / "sandbox"
+    session = _open_local_interactive_session(workdir, env)
+    try:
+        assert session.run("value = 42", timeout=10).exit_code == 0
+
+        with pytest.raises(SandboxTimeoutError):
+            session.run("while True:\n    pass", timeout=0.5)
+
+        result = session.run("print(value)", timeout=10)
+        assert result.exit_code == 0
+        assert result.stdout.strip() == "42"
+
+        # An interrupt that arrives after the cell has finished does not stop the runner.
+        _call_private(session, "_interrupt_runner")
+        assert session.run("print(value)", timeout=10).stdout.strip() == "42"
+    finally:
+        session.close()
 
 
 @pytest.mark.integration

@@ -370,7 +370,7 @@ class InteractiveSandboxSession(BaseSession):
         with suppress(Exception):
             # Wrap command in /bin/sh -c to ensure shell execution (required for Podman)
             inner_command = (
-                f"if [ -f {self._pid_file} ]; then kill -SIGINT $(cat {self._pid_file}) >/dev/null 2>&1 || true; fi"
+                f"if [ -f {self._pid_file} ]; then kill -s INT $(cat {self._pid_file}) >/dev/null 2>&1 || true; fi"
             )
             interrupt_command = f"/bin/sh -c {shlex.quote(inner_command)}"
             self.execute_command(interrupt_command)
@@ -558,6 +558,7 @@ _INTERACTIVE_RUNNER_SCRIPT = textwrap.dedent(
     import argparse
     import io
     import json
+    import signal
     import sys
     import time
     import traceback
@@ -598,6 +599,11 @@ _INTERACTIVE_RUNNER_SCRIPT = textwrap.dedent(
         shell.user_ns.setdefault("__name__", "__main__")
         shell.user_ns.setdefault("__package__", None)
 
+        # The runner is started as a background job of a non-interactive shell, so it inherits an ignored
+        # SIGINT. Python then never raises KeyboardInterrupt, and a cell that timed out keeps running.
+        # Enable it only while a cell runs, so that a late interrupt does not stop the idle runner.
+        idle_sigint_handler = signal.getsignal(signal.SIGINT)
+
         Path(args.ready_file).write_text("ready", encoding="utf-8")
 
         while True:
@@ -620,6 +626,7 @@ _INTERACTIVE_RUNNER_SCRIPT = textwrap.dedent(
                 success = True
 
                 try:
+                    signal.signal(signal.SIGINT, signal.default_int_handler)
                     with redirect_stdout(stdout_buffer), redirect_stderr(stderr_buffer):
                         result = shell.run_cell(code, store_history=True, silent=False)
                     success = bool(result.success)
@@ -632,6 +639,8 @@ _INTERACTIVE_RUNNER_SCRIPT = textwrap.dedent(
                 except Exception:  # noqa: BLE001
                     success = False
                     traceback.print_exc(file=stderr_buffer)
+                finally:
+                    signal.signal(signal.SIGINT, idle_sigint_handler)
 
                 result_payload = {
                     "id": request_id,
